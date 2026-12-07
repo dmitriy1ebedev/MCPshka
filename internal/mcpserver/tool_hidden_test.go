@@ -24,15 +24,15 @@ func TestHiddenToolsLeaveListButStayCallable(t *testing.T) {
 		t.Fatal("the filter dropped live tools")
 	}
 	ctx := context.Background()
-	res, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "tool_resolve", Arguments: map[string]any{"goal": "codex_queue"}})
+	res, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "tool_resolve", Arguments: map[string]any{"goal": "lease_recover"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(res.StructuredContent)
-	if !strings.Contains(string(raw), `"name":"codex_queue"`) {
+	if !strings.Contains(string(raw), `"name":"lease_recover"`) {
 		t.Fatalf("tool_resolve must still offer a hidden tool: %s", raw)
 	}
-	if _, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "codex_queue", Arguments: map[string]any{"action": "codex_capacity_status", "session_id": "fixture"}}); err != nil && strings.Contains(err.Error(), "unknown tool") {
+	if _, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "lease_recover", Arguments: map[string]any{"action": "review", "path": "/root/repos/fixture"}}); err != nil && strings.Contains(err.Error(), "unknown tool") {
 		t.Fatalf("a hidden tool must answer by name: %v", err)
 	}
 }

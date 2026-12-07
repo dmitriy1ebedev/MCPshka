@@ -139,7 +139,7 @@ s_lane() {
   else dns="${R}DNS: lane-dns лежит${N}"; alert "Lane: lane-dns не active"; fi
   # Упавшие юниты Lane (lane-lists, lane-postcheck…) — поимённо.
   local lf; lf=$(systemctl list-units --plain --no-legend --state=failed 'lane-*' 2>/dev/null | awk '{sub(/\.service$/,"",$1);print $1}' | paste -sd, -)
-  [[ -n $lf ]] && { dns+=" ${R}failed: $lf${N}"; alert "Lane: упали $lf"; }
+  [[ -n $lf ]] && { dns+=" ${R}· упали: $lf${N}"; alert "Lane: упали $lf"; }
   [[ -f /var/lib/lane/dns/pending.json ]] && dns+=" ${Y}(ждёт commit)${N}"
   cfg=$(systemctl show lane-hostbridge-xray -p ExecStart --value 2>/dev/null | grep -o '/var/lib/lane/hostbridge/candidate-[0-9a-f]*\.json' | head -1)
   total=$(jq '[.outbounds[]|select(.tag|startswith("pool-"))]|length' "$cfg" 2>/dev/null || echo 0)
@@ -160,9 +160,13 @@ s_lane() {
     [[ $ping_warnings =~ ^[0-9]+$ ]] || ping_warnings=0
     names=$(printf '%s\n' "$faulty" | sed 's/^pool-//;s/^soshelper-//' | head -4 | paste -sd, -)
     (( ping_warnings > 4 )) && names+=",…"
-    if (( ping_warnings > 0 )); then
+    # Dead provider exits are skipped by the balancer: a warning only when
+    # they are half the pool or more (07.12: 14/54 dead kept MOTD yellow).
+    if (( ping_warnings * 2 >= total )); then
       st="${Y}пинг-сбои ${ping_warnings}/${total} (10м): ${names}${N}"
       alert "Lane: повторные ошибки пинга на ${ping_warnings}/${total} выходах за 10м: ${names} (не доказанный отказ)"
+    elif (( ping_warnings > 0 )); then
+      st="пинг-сбои ${ping_warnings}/${total} (10м)"
     else
       st="пинг-сбои 0/${total} (10м)"
     fi

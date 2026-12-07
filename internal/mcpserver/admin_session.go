@@ -25,6 +25,5 @@ func runAdminSession[T any](ctx context.Context, args ...string) (T, error) {
 
 func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service, db *statestore.DB) {
 	registerAdminArchiveTools(r)
-	registerCodexSessionCreateTools(r)
 	adminops.Register(r.install, files, db)
 }

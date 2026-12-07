@@ -3,13 +3,51 @@ package executor
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"mcpshka/internal/maintloop"
+	"mcpshka/internal/protectedgit"
 )
+
+// lastReceiptPrune spaces receipt pruning: once per 6 h is plenty for a
+// store that gains one receipt per integration (0.27.0 R-2).
+var lastReceiptPrune atomic.Int64
+
+// pruneIntegrationReceipts drops stale receipts of every root-born protected
+// store under its integration lock. Failures only delay the next attempt.
+func (c *Controller) pruneIntegrationReceipts(ctx context.Context) {
+	now := time.Now()
+	if last := lastReceiptPrune.Load(); last != 0 && now.Sub(time.Unix(0, last)) < 6*time.Hour {
+		return
+	}
+	lastReceiptPrune.Store(now.UnixNano())
+	entries, err := os.ReadDir(ProtectedRepositoryRoot)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasSuffix(e.Name(), ".git") {
+			continue
+		}
+		repo, err := protectedDirectoryIdentity(filepath.Join(ProtectedRepositoryRoot, e.Name()), 0)
+		if err != nil {
+			continue
+		}
+		born, err := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, repo, 0)
+		if err != nil {
+			continue
+		}
+		_ = c.withIntegrationLock(ctx, born.Repository, func() error {
+			_, err := protectedgit.PruneReceipts(ctx, born.Repository.CommonDir, 5, 72*time.Hour)
+			return err
+		})
+	}
+}
 
 // settledIntegrations remembers launches whose claim is terminal (retired or
 // FAILED) in this broker incarnation. Without it every 30 s sweep re-proved
@@ -111,6 +149,9 @@ func MaintainIntegrationWorkers(ctx context.Context, after string) (string, erro
 	}
 	if len(keys) == 0 {
 		return "", nil
+	}
+	if after == "" {
+		c.pruneIntegrationReceipts(ctx)
 	}
 	var failed error
 	worked := 0

@@ -26,7 +26,7 @@ var agentAdmissionBroker agentAdmissionCall = func(ctx context.Context, session,
 }
 
 func init() {
-	for _, name := range []string{"agent_task", "roadmap_run", "cloud_agent_task", "issue_dispatch", "tool_forge"} {
+	for _, name := range []string{"agent_task", "roadmap_run", "issue_dispatch", "tool_forge"} {
 		name := name
 		toolPreflights[name] = func(ctx context.Context, input map[string]any) error {
 			if name == "tool_forge" && (input["action"] != "build" || input["agent"] == "" || input["agent"] == nil) {
@@ -45,11 +45,6 @@ func init() {
 			}
 			if name == "tool_forge" {
 				path = toolforge.ForgeWorktree
-			}
-			if name == "cloud_agent_task" {
-				path = "/root/repos/mcpshka"
-				agent, _ = input["provider"].(string)
-				agents = []string{agent}
 			}
 			if name == "agent_task" {
 				// Consent for a repository covers its worktrees (14.11: a

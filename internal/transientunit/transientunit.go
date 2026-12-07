@@ -9,7 +9,7 @@ import (
 )
 
 // ValidateRun accepts only the two fixed systemd-run forms the broker may
-// start: the guarded self-deploy and the service-user migration.
+// start: the paired release installer and the service-user migration.
 func ValidateRun(args []string) error {
 	if len(args) < 7 {
 		return errors.New("unsupported systemd-run form")
@@ -25,10 +25,10 @@ func ValidateRun(args []string) error {
 	unit := strings.TrimPrefix(args[0], "--unit=")
 	helper := args[6]
 	switch helper {
-	case "/usr/local/libexec/mcpshka-self-deploy":
+	case "/usr/local/libexec/mcpshka-broker":
 		if len(args) != 13 ||
-			(args[4] != "--property=TimeoutStartSec=120s" && args[4] != "--property=TimeoutStartSec=300s") ||
-			args[7] != "deploy" {
+			args[4] != "--property=TimeoutStartSec=infinity" ||
+			args[7] != "coordinated-deploy-worker" {
 			return errors.New("unsupported self-deploy transient")
 		}
 		id := args[8]

@@ -84,9 +84,35 @@ func Classify(err error, denialSuffix func(string) string) error {
 	}
 
 	if ContainsMark(text, "hold") || ContainsMark(text, "unverified") {
-		return NewHold(FencedUnknown, "HOLD_REASON_UNCLASSIFIED", "mcpserver.classifyFailure", "HOLD evidence has no typed reason; inspect operation before retry", err)
+		return NewHold(FencedUnknown, HoldCode(err.Error()), "mcpserver.classifyFailure", "HOLD without a registered reason; the code names the failed check, inspect operation before retry", err)
 	}
 	return err
+}
+
+// HoldCode turns an untyped HOLD text into a stable code naming the failed
+// check — its first words before ":" — instead of one opaque
+// HOLD_REASON_UNCLASSIFIED for every release refusal (0.27.0 R-1).
+// "sealed api image differs from its receipt: HOLD" → HOLD_SEALED_API_IMAGE_DIFFERS.
+func HoldCode(text string) string {
+	for _, head := range strings.Split(text, ":") {
+		var words []string
+		for _, w := range strings.FieldsFunc(head, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+		}) {
+			up := strings.ToUpper(w)
+			if up == "HOLD" || len(w) < 2 {
+				continue
+			}
+			words = append(words, up)
+			if len(words) == 4 {
+				break
+			}
+		}
+		if len(words) > 0 {
+			return "HOLD_" + strings.Join(words, "_")
+		}
+	}
+	return "HOLD_REASON_UNCLASSIFIED"
 }
 
 // ContainsMark finds mark as a whole word or phrase: "release" must not read

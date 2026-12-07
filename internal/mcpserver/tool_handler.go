@@ -149,21 +149,6 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		return nil, nil, errors.New("broker_install is unavailable after service-user activation; use the reviewed root-owned maintenance bootstrap")
 	}
 	if tool.Name == "exec_start" {
-		if isCodexSessionCompat(tool.Name, input) {
-			raw, _ := json.Marshal(input)
-			var command ExecStartInput
-			if json.Unmarshal(raw, &command) != nil {
-				return nil, nil, errors.New("invalid Codex session compatibility input")
-			}
-			request, err := codexSessionCompatRequest(command)
-			if err != nil {
-				return nil, nil, err
-			}
-			name, readOnly := codexSessionTool(request.Action)
-			if err := authorizeTool(ctx, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}}); err != nil {
-				return nil, nil, err
-			}
-		}
 		if isArchiveCompat(tool.Name, input) {
 			raw, _ := json.Marshal(input)
 			var command ExecStartInput
@@ -234,7 +219,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	if tool.Name == "root_task_authorize" || tool.Name == "root_task_execute" {
 		payload["_root_task_owner"] = uploadOwner(ctx)
 	}
-	if tool.Name == "cloud_agent_task" || tool.Name == "cloud_agent_poll" || strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || strings.HasPrefix(tool.Name, "codex_session_") || isArchiveCompat(tool.Name, input) || isCodexSessionCompat(tool.Name, input) {
+	if strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || isArchiveCompat(tool.Name, input) {
 		owner, err := adminOwner(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -253,7 +238,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	if isIntegrationMutation(tool.Name, input) {
 		payload["_integration_owner"] = uploadOwner(ctx)
 	}
-	if toolcontract.SessionTool(tool.Name) || isDockerTerminal(tool.Name) {
+	if toolcontract.SessionTool(tool.Name) {
 		payload["_terminal_owner"] = uploadOwner(ctx)
 	}
 	key = mutationReceiptKey(ctx, tool.Name, key, input)

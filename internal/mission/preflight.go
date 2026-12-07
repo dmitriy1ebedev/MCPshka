@@ -71,7 +71,7 @@ func (c *Controller) normalize(p Plan) (Plan, error) {
 			case "DIAGNOSE_AND_RECOVER":
 				step.Capabilities = []string{"host_triage", "health_snapshot", "acceptance_status"}
 			default:
-				step.Capabilities = []string{"project_pipeline", "phase_gate", "acceptance_status", "integration_ship", "release_status"}
+				step.Capabilities = []string{"project_pipeline", "phase_gate", "acceptance_status", "integration_ship", "ship"}
 			}
 		}
 		if p.WorkflowID != "" && !slices.Contains(step.Capabilities, "workflow_status") {

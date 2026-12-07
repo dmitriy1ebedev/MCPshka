@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSyncSessionsIncremental(t *testing.T) {
@@ -145,5 +146,39 @@ func TestSyncSessionsFinalAndArchivedRollout(t *testing.T) {
 	}
 	if strings.Contains(body.String(), "discard") {
 		t.Fatalf("unexpected input in %q", body.String())
+	}
+}
+
+func TestSyncSessionsPrunesOnlyOldFullySynced(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	line := `{"type":"user","timestamp":"2026-11-23T10:00:00Z","message":{"role":"user","content":"старый разговор"}}` + "\n"
+	old, fresh := filepath.Join(dir, "old.jsonl"), filepath.Join(dir, "fresh.jsonl")
+	for _, f := range []string{old, fresh} {
+		if err := os.WriteFile(f, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := time.Now().Add(-SessionKeep - time.Hour)
+	if err := os.Chtimes(old, long, long); err != nil {
+		t.Fatal(err)
+	}
+	// Never synced: an old file is kept until its text is in the inbox.
+	if rep, err := s.SyncSessions(ctx, []string{dir}); err != nil || rep.Pruned != 0 {
+		t.Fatalf("first sync %+v %v", rep, err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("unsynced transcript removed")
+	}
+	rep, err := s.SyncSessions(ctx, []string{dir})
+	if err != nil || rep.Pruned != 1 {
+		t.Fatalf("second sync %+v %v", rep, err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("old synced transcript kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("recent transcript removed")
 	}
 }

@@ -118,17 +118,6 @@ func checkAgentAdmission(root string, grant AdminSession, args []string, now tim
 		}
 		path = args[3]
 		names, _ = roadmaprun.ParseAllowedAgents(args[len(args)-1])
-	case "cloud-agent-start":
-		if len(args) != 4 {
-			return errors.New("invalid cloud agent admission")
-		}
-		var request struct {
-			Provider string `json:"provider"`
-		}
-		if json.Unmarshal([]byte(args[3]), &request) != nil {
-			return errors.New("invalid cloud agent admission")
-		}
-		path, names = "/root/repos/mcpshka", []string{request.Provider}
 	case "agent-admission":
 		if len(args) != 5 {
 			return errors.New("agent-admission requires session, owner, repository and agent set")

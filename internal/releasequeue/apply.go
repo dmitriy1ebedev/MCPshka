@@ -38,7 +38,7 @@ func (w *Watcher) readyToApply(ctx context.Context, it *Item, now time.Time) boo
 			it.move(now, "FAILED", "automatic apply requires a newer release than the running controller")
 			return false
 		}
-		err := w.phaseGate(ctx, it, true)
+		err := w.phaseGate(ctx, it)
 		if err == nil && w.Admit != nil {
 			err = w.Admit(ctx, it.PreviousVersion)
 		}
@@ -53,7 +53,7 @@ func (w *Watcher) readyToApply(ctx context.Context, it *Item, now time.Time) boo
 	return false
 }
 
-func (w *Watcher) phaseGate(ctx context.Context, it *Item, applying bool) error {
+func (w *Watcher) phaseGate(ctx context.Context, it *Item) error {
 	gate, err := w.invoke(ctx, it, "phase_gate", map[string]any{"path": Repo})
 	if err != nil {
 		return err
@@ -61,18 +61,15 @@ func (w *Watcher) phaseGate(ctx context.Context, it *Item, applying bool) error 
 	if str(gate, "head") != it.Commit || str(gate, "verdict") != "PASS" {
 		return fmt.Errorf("phase_gate must PASS on %s: %s", it.Commit, str(gate, "next_action"))
 	}
-	if applying {
-		// A phase remains accepted under transient load; an install must wait.
-		checks, _ := gate["checks"].([]any)
-		for _, value := range checks {
-			check, _ := value.(map[string]any)
-			if str(check, "name") == "host_pressure" && str(check, "status") == "PASS" {
-				return nil
-			}
+	// A phase remains accepted under transient load; an install must wait.
+	checks, _ := gate["checks"].([]any)
+	for _, value := range checks {
+		check, _ := value.(map[string]any)
+		if str(check, "name") == "host_pressure" && str(check, "status") == "PASS" {
+			return nil
 		}
-		return errors.New("phase_gate host_pressure is not PASS")
 	}
-	return nil
+	return errors.New("phase_gate host_pressure is not PASS")
 }
 
 func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
@@ -92,9 +89,8 @@ func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
 	if err == nil && str(out, "rollback_version") != it.PreviousVersion {
 		err = fmt.Errorf("project_verify rollback %s differs from pinned %s", str(out, "rollback_version"), it.PreviousVersion)
 	}
-	if err == nil {
-		err = w.phaseGate(ctx, it, false)
-	}
+	// No second phase_gate here (0.27.0 R-8): the same commit passed it just
+	// before the install, and project_verify proves production itself.
 	if err != nil {
 		w.fail(it, now, err)
 		return
@@ -119,7 +115,19 @@ func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
 	if it.Card != "" {
 		finished = w.Now().UTC()
 	}
-	it.move(finished, "DONE", it.Version+" in production and verified (phase_gate PASS; rollback "+str(out, "rollback_version")+")")
+	it.move(finished, "DONE", it.Version+" in production and verified (project_verify; rollback "+str(out, "rollback_version")+")")
+	// Open core follows production in the same Face ID window (0.27.0 R-6):
+	// it lagged a version behind until someone published it by hand. Its
+	// failure is a note, never a change of the release outcome.
+	if it.Card == "" && it.ApplySession != "" {
+		note := "OPENCORE "
+		if job, err := w.invoke(ctx, it, "opencore_publish", map[string]any{"admin_session_id": it.ApplySession, "version": it.Version, "commit": it.Commit, "idempotency_key": "release-queue:" + it.Version + ":" + it.Commit + ":opencore"}); err != nil {
+			note += "not started: " + err.Error()
+		} else {
+			note += "publication job " + str(job, "id")
+		}
+		it.History = append(it.History, now.UTC().Format("01-02 15:04")+" "+truncateRunes(note, 200))
+	}
 	// Cleanup never changes the outcome of the release (MCP-170).
 	if w.Tidy != nil && it.Card == "" {
 		for _, note := range w.Tidy(ctx, it.Branch) {

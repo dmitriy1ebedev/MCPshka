@@ -51,24 +51,24 @@ type LocalReceipt struct {
 func ParseLocalReceipt(raw []byte) (LocalReceipt, error) {
 	var r LocalReceipt
 	if len(raw) > 8192 || strict(raw, &r) != nil {
-		return r, errInvalid
+		return r, invalid("invalid local receipt size or JSON")
 	}
 	if r.Schema != LocalSchema || r.Provider != "h96-local" || r.Repository != "dmitriy1ebedev/mcpshka" || !digest(r.SourceSHA, 40) || r.HeadSHA != r.SourceSHA || !digest(r.Tree, 40) || !digest(r.SourceDigest, 64) || !digest(r.BuildPermit, 32) || !digest(r.BuildEnvDigest, 64) || !digest(r.BinarySHA, 64) || !digest(r.BrokerSHA, 64) {
-		return r, errInvalid
+		return r, invalid("invalid local receipt metadata, source identity, build permit, or digest")
 	}
 	ev := r.TestEvidence
 	if !digest(ev.ID, 32) || ev.Tree != r.Tree || ev.Conclusion != "success" {
-		return r, errInvalid
+		return r, invalid("invalid local test evidence ID, tree, or conclusion")
 	}
 	suites := []string{"module"}
 	if ev.Kind != "affected" && (r.Kind != "" || r.Card != "" || r.StoreID != "" || r.CardVersion != "") {
-		return r, errInvalid
+		return r, invalid("card metadata requires affected test evidence")
 	}
 	switch ev.Kind {
 	case "affected":
 		version, err := versionbump.Parse(r.CardVersion)
 		if r.Kind != "card" || !cardflag.Valid(r.Card) || !digest(r.StoreID, 32) || err != nil || version.Patch == 0 {
-			return r, errInvalid
+			return r, invalid("invalid local receipt card kind, name, store ID, or version")
 		}
 		suites = []string{"affected", "archlint"}
 	case "module":
@@ -79,14 +79,14 @@ func ParseLocalReceipt(raw []byte) (LocalReceipt, error) {
 	case "github":
 		suites = cievidence.RequiredChecks
 	default:
-		return r, errInvalid
+		return r, invalid("unsupported local test evidence kind")
 	}
 	if len(ev.Suites) != len(suites) {
-		return r, errInvalid
+		return r, invalid("local test evidence suite count mismatch")
 	}
 	for _, s := range suites {
 		if ev.Suites[s] != "success" {
-			return r, errInvalid
+			return r, invalid("local test suite did not succeed: " + s)
 		}
 	}
 	return r, nil
@@ -105,7 +105,7 @@ type LocalRequest struct {
 func ParseLocalRequest(raw []byte) (LocalRequest, error) {
 	var r LocalRequest
 	if len(raw) > 8192 || strict(raw, &r) != nil || r.Source != "local" || !versionPattern.MatchString(r.Version) || !versionPattern.MatchString(r.CurrentVersion) || r.Version == r.CurrentVersion || !digest(r.SourceDigest, 64) || !digest(r.BuildPermit, 32) || !digest(r.LaunchID, 32) || !digest(r.TestPermit, 32) {
-		return r, errInvalid
+		return r, invalid("invalid local request size, JSON, source, versions, digest, or permit IDs")
 	}
 	return r, nil
 }
@@ -134,7 +134,7 @@ func awaitLocalBuild(ctx context.Context, r LocalRequest, call localCall) error 
 			} `json:"result"`
 		}
 		if json.Unmarshal(raw, &s) != nil || s.Source == nil || s.Source.Package != "release:paired" || s.Source.ReleaseDigest != r.SourceDigest {
-			return errInvalid
+			return invalid("build permit source package or release digest mismatch")
 		}
 		if s.State == "FENCED" {
 			if s.Result == nil || s.Result.State != "SUCCEEDED" || s.Result.ExitCode != 0 || s.Result.WaitFailed {
@@ -143,7 +143,7 @@ func awaitLocalBuild(ctx context.Context, r LocalRequest, call localCall) error 
 			return nil
 		}
 		if s.State != "ACTIVE" {
-			return errInvalid
+			return invalid("build permit is not active")
 		}
 		if len(s.Launches) == 0 {
 			if _, err = call(ctx, "executor", "launch", r.BuildPermit, r.LaunchID); err != nil {
@@ -226,7 +226,7 @@ func readLocalImageUntil(ctx context.Context, permit, name, want string, call lo
 		}
 		if json.Unmarshal(raw, &chunk) != nil || len(chunk.Data) > 32768 || len(data)+len(chunk.Data) > maxArchive || (!chunk.EOF && len(chunk.Data) == 0) {
 			os.Remove(part)
-			return nil, errInvalid
+			return nil, invalid("invalid local artifact chunk encoding, size, or EOF")
 		}
 		if _, err := f.Write(chunk.Data); err != nil {
 			return nil, err
@@ -238,7 +238,7 @@ func readLocalImageUntil(ctx context.Context, permit, name, want string, call lo
 	}
 	if sum(data) != want || len(data) < 64 || !bytes.Equal(data[:6], []byte("\x7fELF\x02\x01")) || binary.LittleEndian.Uint16(data[18:20]) != 183 {
 		os.Remove(part)
-		return nil, errInvalid
+		return nil, invalid("local artifact digest or ARM64 ELF header mismatch")
 	}
 	if err := os.Rename(part, done); err != nil {
 		os.Remove(part)
@@ -246,13 +246,6 @@ func readLocalImageUntil(ctx context.Context, permit, name, want string, call lo
 	return data, nil
 }
 
-func RunLocal(ctx context.Context, raw []byte) (map[string]any, error) {
-	r, err := ParseLocalRequest(raw)
-	if err != nil {
-		return nil, err
-	}
-	return runLocal(ctx, r, production(), brokerclient.Run)
-}
 func runLocal(ctx context.Context, r LocalRequest, env environment, call localCall) (map[string]any, error) {
 	if err := awaitLocalBuild(ctx, r, call); err != nil {
 		return nil, err
@@ -320,7 +313,7 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 		} `json:"result"`
 	}
 	if json.Unmarshal(raw, &s) != nil || s.Source == nil || s.Source.Package != "release:paired" || s.Source.ReleaseDigest != r.SourceDigest {
-		return LocalProgress{}, errInvalid
+		return LocalProgress{}, invalid("build progress source package or release digest mismatch")
 	}
 	switch {
 	case s.State == "ACTIVE" && s.Result == nil && s.Queue != nil && s.Queue.State == "QUEUED":
@@ -338,7 +331,7 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 		}
 		return LocalProgress{Stage: "BUILD_FENCING", Detail: "build result recorded; fence requested"}, nil
 	case s.State != "FENCED":
-		return LocalProgress{}, errInvalid
+		return LocalProgress{}, invalid("build progress requires a fenced permit")
 	case s.Result == nil || s.Result.State != "SUCCEEDED" || s.Result.ExitCode != 0 || s.Result.WaitFailed:
 		return LocalProgress{}, errors.New("local build not successful: HOLD")
 	}
@@ -350,7 +343,7 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 	if err != nil {
 		return LocalProgress{}, err
 	}
-	return LocalProgress{Stage: "STAGED", Detail: "candidate, broker, plan, receipt and coordinated manifest staged", Prepared: prepared, NextAction: "release_apply, or project_deploy with the staged candidate"}, nil
+	return LocalProgress{Stage: "STAGED", Detail: "candidates, plan and receipt staged", Prepared: prepared, NextAction: "release_apply, or project_deploy with the staged candidate"}, nil
 }
 
 // localStepBudget keeps one release_local call inside a chat client's
@@ -368,13 +361,13 @@ func collectAndStageBy(ctx context.Context, r LocalRequest, env environment, cal
 	}
 	c, err := ParseLocalReceipt(raw)
 	if err != nil || c.BuildPermit != r.BuildPermit || c.TestEvidence.ID != r.TestPermit || c.SourceDigest != r.SourceDigest {
-		return nil, errInvalid
+		return nil, invalid("invalid local receipt or build permit, test permit, or source digest mismatch")
 	}
 	if c.TestEvidence.Kind == "affected" {
 		version, _ := versionbump.Parse(c.CardVersion) // checked by ParseLocalReceipt
 		previous, _ := version.PreviousCard()
 		if c.CardVersion != r.Version || previous.String() != r.CurrentVersion {
-			return nil, errInvalid
+			return nil, invalid("card release version pair does not match local receipt")
 		}
 	}
 	image, err := readLocalImageUntil(ctx, r.BuildPermit, "controller", c.BinarySHA, call, deadline)
@@ -387,7 +380,7 @@ func collectAndStageBy(ctx context.Context, r LocalRequest, env environment, cal
 	}
 	var receiptMap map[string]any
 	if json.Unmarshal(canonical(c), &receiptMap) != nil {
-		return nil, errInvalid
+		return nil, invalid("cannot encode canonical local receipt as an object")
 	}
 	req := request{Version: r.Version, CurrentVersion: r.CurrentVersion, SourceDigest: r.SourceDigest, Receipt: receipt{SourceSHA: c.SourceSHA, Tree: c.Tree, BinarySHA: c.BinarySHA, BrokerSHA: c.BrokerSHA, ArchiveSHA: c.BuildEnvDigest}}
 	return stage(image, broker, identity{Schema: "mcpshka.source-identity/v1", SourceDigest: c.SourceDigest}, req, env, canonical(receiptMap))

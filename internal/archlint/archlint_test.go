@@ -74,7 +74,7 @@ const capSlack = 40
 // mcpserverTools caps the tools still declared inside internal/mcpserver: a
 // new tool gets its own package internal/tools/<name> (template:
 // internal/tools/jobgc); moving one out lowers the number.
-const mcpserverTools = 102
+const mcpserverTools = 85
 
 func TestNewToolsLiveInTheirOwnPackage(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(repoRoot(t), "internal/mcpserver", "*.go"))
@@ -129,7 +129,7 @@ func TestMonolithsDoNotGrow(t *testing.T) {
 // so a stated or learned risk tolerance cannot lower a class.
 func TestPolicyNeverReadsMemory(t *testing.T) {
 	root := repoRoot(t)
-	for _, pkg := range []string{"policy", "approval", "trust", "protectedcore", "rootbroker", "executor", "tools/cloud", "tools/knowledgetools", "tools/ownerautomation", "tools/networktools", "tools/orchestration", "tools/forgeops", "tools/releaseops", "tools/taskplan", "tools/adminops", "tools/hostops", "tools/fstools", "tools/projectops", "tools/capabilities", "tools/integration", "tools/issues", "tools/forge", "tools/recovery", "tools/workyield", "tools/health", "tools/roottask", "brokerdocker", "hostevents", "gitobjects", "projectenv"} {
+	for _, pkg := range []string{"policy", "approval", "trust", "protectedcore", "rootbroker", "executor", "ownedgit", "candidateops", "brokerintegration", "tools/knowledgetools", "tools/ownerautomation", "tools/networktools", "tools/orchestration", "tools/forgeops", "tools/releaseops", "tools/adminops", "tools/hostops", "tools/fstools", "tools/projectops", "tools/capabilities", "tools/integration", "tools/issues", "tools/forge", "tools/recovery", "tools/workyield", "tools/health", "tools/roottask", "brokerdocker", "hostevents", "gitobjects", "protectedgit", "releaseworker", "releaseapply", "releaseprep", "deploy", "transientunit", "upgrader", "projectenv"} {
 		files, err := filepath.Glob(filepath.Join(root, "internal", pkg, "*.go"))
 		if err != nil || len(files) == 0 {
 			t.Fatalf("%s: no files (%v)", pkg, err)

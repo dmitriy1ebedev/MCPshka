@@ -222,6 +222,8 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 			return map[string]any{"state": "APPLYING"}, nil
 		case "project_verify":
 			return map[string]any{"ok": true, "rollback_version": "0.11.1"}, nil
+		case "opencore_publish":
+			return map[string]any{"id": "job-opencore"}, nil
 		}
 		t.Fatalf("unexpected tool %s", name)
 		return nil, nil

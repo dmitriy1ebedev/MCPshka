@@ -34,7 +34,6 @@ import (
 	"mcpshka/internal/projectci"
 	"mcpshka/internal/quality"
 	"mcpshka/internal/rdcusage"
-	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
@@ -69,17 +68,6 @@ func main() {
 	case "rdc-brief":
 		if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, time.Now()); err == nil {
 			fmt.Println(usage.MOTD())
-		}
-	case "release-artifact":
-		if len(os.Args) != 3 {
-			log.Fatal("release-artifact requires bounded metadata")
-		}
-		result, err := releaseprep.Run(ctx, []byte(os.Args[2]))
-		if err != nil {
-			log.Fatal(err)
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
-			log.Fatal("release artifact result unavailable; reconcile original job")
 		}
 	case "git-provider":
 		if len(os.Args) != 7 || (os.Args[2] != "push" && os.Args[2] != "clone") {

@@ -54,7 +54,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.26.0"
+const Version = "0.27.2"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
@@ -142,12 +142,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerAgentTools(registry, manager)
 	gitunlock.Register(registry.install, registry.store, manager, leases)
 	registerRescueTools(registry)
-	registerCodexTools(registry, idempotencyStore)
-	registerCodexIntentTools(registry, manager.Database())
-	registerCodexQueueTools(registry, manager.Database())
-	registerCodexAdmissionTools(registry)
-	registerCodexRoutePreview(registry)
-	registerDockerTerminalTools(registry)
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
 	integrations := c.integrations
@@ -159,11 +153,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerIntegrationWorkerTools(registry, manager)
 	registerIntegrationPublishTool(registry, manager, c.Guard, integrations)
 	registerProjectContext(registry, manager)
-	registerCloudFanIn(registry)
-	registerCloudAgent(registry)
-	registerCloudTaskStatus(registry, manager.Database())
-	registerCloudDispatch(registry, manager.Database())
-	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
 	ownerweb.ToolCall = ownerWebToolCall(registry)
@@ -205,7 +194,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
 	registerHealthTools(registry, healthCollector)
 	registerOwnerPortal(registry, healthCollector, manager.Database())
-	registerTaskPlan(registry)
 	registry.health = healthCollector
 	registerKnowledgeDIAG(registry, manager)
 	registerDIAGObserver(registry)
@@ -216,7 +204,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerBrain(registry, manager.StateDir())
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
-	registerReleases(registry, manager, idempotencyStore)
+	registerReleases(registry)
 	deps := &serverDeps{manager: manager, files: files, artifactManager: artifactManager, git: git, projects: projects,
 		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines,
 		idempotencyStore: idempotencyStore, systemdServices: systemdServices, dockerService: dockerService,

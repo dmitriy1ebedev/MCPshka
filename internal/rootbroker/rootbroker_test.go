@@ -197,19 +197,6 @@ func TestStateBackupBrokerHasNoPathOrWorkerAuthority(t *testing.T) {
 	}
 }
 
-func TestCodexBridgeCannotRunArbitraryProtocolOrShell(t *testing.T) {
-	for _, action := range []string{"sessions_list", "session_read", "task_submit", "task_status", "task_cancel"} {
-		if err := validateCodexBridge([]string{action, "{}"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, args := range [][]string{{"thread/start", "{}"}, {"shell", "{}"}, {"session_read", "[]"}, {"session_read", strings.Repeat("x", 12001)}, {"sessions_list", "{}", "extra"}} {
-		if err := validateCodexBridge(args); err == nil {
-			t.Fatal("unsafe Codex operation accepted")
-		}
-	}
-}
-
 func TestRescueValidationRejectsWorkersShellAndForeignUnits(t *testing.T) {
 	id := strings.Repeat("a", 32)
 	for _, args := range [][]string{{"status"}, {"status", id}, {"start", "reconnect", id}, {"start", "restart", id}, {"start", "rollback", id}} {

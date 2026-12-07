@@ -33,14 +33,6 @@ class InstallerInputTests(unittest.TestCase):
         self.assertNotIn('enable mcpshka-rescue.timer',self.script)
         self.assertNotIn('start mcpshka-rescue.timer',self.script)
 
-    def test_release_gate_and_guarded_helper_have_distinct_installed_paths(self):
-        self.assertIn('SELF_DEPLOY_SOURCE="$ROOT_DIR/packaging/native/release-gate.py"', self.script)
-        self.assertIn('SELF_DEPLOY_TARGET="/usr/local/libexec/mcpshka-self-deploy"', self.script)
-        self.assertIn('GUARDED_DEPLOY_SOURCE="$ROOT_DIR/packaging/native/self-deploy.sh"', self.script)
-        self.assertIn('GUARDED_DEPLOY_TARGET="/usr/local/libexec/mcpshka-self-deploy-guarded"', self.script)
-        self.assertIn('"$SELF_DEPLOY_SOURCE" "$GUARDED_DEPLOY_SOURCE"', self.script.split('RELEASE_INPUTS\n', 1)[0])
-        self.assertIn('install -o root -g root -m 0755 "$GUARDED_DEPLOY_SOURCE" "$GUARDED_DEPLOY_TARGET"', self.script)
-
     def test_real_inputs_reject_aliases_links_permissions_and_bad_python(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
             root = Path(tmp)

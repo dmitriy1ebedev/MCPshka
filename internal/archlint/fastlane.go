@@ -10,7 +10,7 @@ var trainOnlyPaths = []string{
 	".github", ".gitverse", ".gitlab-ci.yml", ".sourcecraft", ".devcontainer", ".mcpshka",
 	".runner-needs", "gitflic-ci.yaml", "Makefile", "go.mod", "go.sum", "go.work", "go.work.sum",
 	"cmd/mcpshka-broker", "cmd/mcpshka-executor", "cmd/ci-shard", "packaging",
-	"internal/rootbroker", "internal/rootstate", "internal/adminsession", "internal/executor*",
+	"internal/rootbroker", "internal/brokerintegration", "internal/rootstate", "internal/adminsession", "internal/executor*",
 	"internal/policy", "internal/unitfence", "internal/sandboxbind",
 	"internal/release*", "internal/projectrelease",
 	"internal/archlint", "internal/authn", "internal/brokerclient", "internal/brokerwire", "internal/tooldef",

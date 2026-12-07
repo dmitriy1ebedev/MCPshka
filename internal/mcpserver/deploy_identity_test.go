@@ -5,39 +5,26 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"regexp"
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/mcpserver/releasetools"
 )
 
-func TestDeploymentReservationIsStableAndNativeGateCompatible(t *testing.T) {
-	receipt := idempotency.Status{Operation: reservedDeployOperation, StartedAt: time.UnixMilli(1792159092900), Fingerprint: strings.Repeat("a", 64)}
-	id, err := reservedDeploymentID("once", receipt)
-	if err != nil || !regexp.MustCompile(`^[0-9]{13}-[a-f0-9]{12}$`).MatchString(id) {
-		t.Fatalf("identity=%s err=%v", id, err)
-	}
-	again, err := reservedDeploymentID(" once ", receipt)
-	if err != nil || again != id {
-		t.Fatal("canonical retry key changed reservation")
-	}
-	other, _ := reservedDeploymentID("other", receipt)
-	if other == id {
-		t.Fatal("different retry key reused identity")
-	}
-	receipt.Operation = "project_deploy"
-	if _, err := reservedDeploymentID("once", receipt); err == nil {
-		t.Fatal("guessed legacy random deployment ID")
-	}
-}
-
 func TestMutationProbeRecoversDeploymentAfterLostReplyAndControllerRestart(t *testing.T) {
-	for _, operation := range []string{reservedDeployOperation, "project_deploy"} {
+	for _, operation := range []string{releasetools.ReservedDeployOperation, "project_deploy"} {
 		t.Run(operation, func(t *testing.T) {
-			dir := t.TempDir()
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			key := "lost-deploy-reply"
 			store := idempotency.New(dir)
 			fp, err := idempotency.Fingerprint(operation, map[string]string{"candidate": "pinned"})
@@ -53,7 +40,7 @@ func TestMutationProbeRecoversDeploymentAfterLostReplyAndControllerRestart(t *te
 				t.Fatal(err)
 			}
 			inner, _ := store.Lookup(key)
-			reserved, _ := reservedDeploymentID(key, inner)
+			reserved, _ := releasetools.ReservedDeploymentID(key, inner)
 			for range 2 {
 				// Reopen the existing receipt after loss of the launch response. Helper is already terminal.
 				reopened := idempotency.New(dir)
@@ -91,7 +78,7 @@ func TestMutationProbeRecoversDeploymentAfterLostReplyAndControllerRestart(t *te
 				if out["retry_allowed"] != false || out["outcome"] != "UNKNOWN" {
 					t.Fatalf("probe granted replay: %s", raw)
 				}
-				if operation == reservedDeployOperation {
+				if operation == releasetools.ReservedDeployOperation {
 					handles, ok := out["handles"].(map[string]any)
 					if !ok || handles["deployment_id"] != reserved || probes != 1 {
 						t.Fatalf("lost deployment handle: %s", raw)

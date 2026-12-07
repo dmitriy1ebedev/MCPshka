@@ -353,3 +353,11 @@ func TestPollReservesSQLiteJobsForSupportedRunners(t *testing.T) {
 		}
 	}
 }
+
+func TestGitNeedRequires244(t *testing.T) {
+	for version, want := range map[string]bool{"2.43.0": false, "2.44.0": true, "2.51.1": true, "3.0": true, "": false, "x.y": false} {
+		if got := NeedsMet("git", map[string]string{"git": version}); got != want {
+			t.Errorf("git %q: %v, want %v", version, got, want)
+		}
+	}
+}

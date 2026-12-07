@@ -21,7 +21,7 @@ func TestIntegrationBrokerDispatchFixedIdentityContract(t *testing.T) {
 }
 func TestIntegrationBrokerUnitGrantsOnlyRootBirthStoreAndBoundedRuntime(t *testing.T) {
 	m := executor.IntegrationLaunch{Pin: executor.Pin{PermitID: strings.Repeat("a", 32)}, LaunchID: strings.Repeat("b", 32), Claim: executor.IntegrationClaim{Repository: executor.RepositoryIdentity{CommonDir: executor.ProtectedRepositoryRoot + "/" + strings.Repeat("c", 32) + ".git"}}}
-	args := integrationUnitArgs(m)
+	args := integrationBroker.UnitArgs(m)
 	raw := strings.Join(args, " ")
 	for _, want := range []string{"Restart=no", "KillMode=control-group", "RuntimeMaxSec=780s", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "NoNewPrivileges=yes", "PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=read-only", "ReadWritePaths=" + executor.AuthorityRoot + " " + m.Claim.Repository.CommonDir, "InaccessiblePaths=-" + DefaultSocketPath, "--property=AmbientCapabilities=CAP_SETUID CAP_SETGID ", "executor-integration-worker " + m.Pin.PermitID + " " + m.LaunchID} {
 		if !strings.Contains(raw, want) {

@@ -8,6 +8,7 @@ import (
 	"mcpshka/internal/cardlane/candidate"
 	"mcpshka/internal/executor/cardproof"
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/protectedgit"
 )
 
 const cardRepository = "/root/repos/mcpshka"
@@ -22,7 +23,7 @@ func (c *Controller) cardStores() cardproof.Stores {
 			if _, err := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, repo, 0); err != nil {
 				return repo, err
 			}
-			return repo, verifyProtectedRepositoryStorage(ctx, repo)
+			return repo, protectedgit.VerifyStorage(ctx, repo.CommonDir, repo.Device, repo.Inode)
 		}}
 }
 

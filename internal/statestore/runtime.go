@@ -1,11 +1,13 @@
 package statestore
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Active selects one authority. A bad marker/database never falls back to JSON.
@@ -35,6 +37,21 @@ func (db *DB) Put(key string, payload []byte) error {
 		values += "," + strconv.Itoa(len(payload))
 		set += ",size_bytes=excluded.size_bytes"
 	}
-	_, err := db.run("INSERT INTO records (" + columns + ") VALUES (" + values + ") ON CONFLICT(path) DO UPDATE SET " + set + ";")
+	stmt := "INSERT INTO records (" + columns + ") VALUES (" + values + ") ON CONFLICT(path) DO UPDATE SET " + set + ";"
+	_, err := db.run(stmt)
+	// An upsert of the full payload is idempotent: a TIMEOUT or BUSY leaves
+	// the commit uncertain, so read it back and, if absent, write again
+	// instead of surfacing UNKNOWN (0.27.0 R-4; 07.12 BUILD_FENCING receipt).
+	for attempt := 0; attempt < 3 && uncertainWrite(err); attempt++ {
+		time.Sleep(time.Duration(200*(attempt+1)) * time.Millisecond)
+		if got, getErr := db.Get(key); getErr == nil && bytes.Equal(got, payload) {
+			return nil
+		}
+		_, err = db.run(stmt)
+	}
 	return err
+}
+
+func uncertainWrite(err error) bool {
+	return err != nil && (errors.Is(err, errSQLiteBusy) || strings.HasPrefix(err.Error(), "SQLite state TIMEOUT"))
 }

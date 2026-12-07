@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/protectedgit"
 )
 
 // Stored before launching the integration worker. It binds its permanently
@@ -156,7 +157,7 @@ func (b liveIntegrationRecovery) WithWriterFence(ctx context.Context, a Integrat
 	if _, err := b.controller.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, a.Repository, 0); err != nil {
 		return ErrHold
 	}
-	if err := verifyProtectedRepositoryStorage(ctx, a.Repository); err != nil {
+	if err := protectedgit.VerifyStorage(ctx, a.Repository.CommonDir, a.Repository.Device, a.Repository.Inode); err != nil {
 		return ErrHold
 	}
 	return fn()

@@ -82,7 +82,7 @@ var capabilityContracts = []struct {
 	{"exec_", capabilityContract{privilege: "service_uid", recovery: "job_status/job_output", required: []string{"jobs_workflow"}, optional: []string{"resources"}}},
 	{"job_", capabilityContract{privilege: "service_uid", required: []string{"jobs_workflow"}}},
 	{"workflow_", capabilityContract{privilege: "service_uid", required: []string{"jobs_workflow"}}},
-	{"release_", capabilityContract{privilege: "root_broker", recovery: "release_status, release_apply_status; rollback to the previous release", required: []string{"broker", "executor"}, optional: []string{"resources"}}},
+	{"release_", capabilityContract{privilege: "root_broker", recovery: "ship status; rollback to the previous release", required: []string{"broker", "executor"}, optional: []string{"resources"}}},
 	{"integration_", capabilityContract{privilege: "service_uid", recovery: "integration_recovery_status, integration_recover", required: []string{"broker"}, optional: []string{"providers", "resources"}}},
 	{"forge_ci", capabilityContract{privilege: "service_uid", required: []string{"control_path"}, optional: []string{"providers"}}},
 	{"agent_task_cancel", capabilityContract{privilege: "face_id", recovery: "agent_task_status", required: []string{"broker"}}},

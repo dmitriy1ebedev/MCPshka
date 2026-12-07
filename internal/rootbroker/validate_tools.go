@@ -1,7 +1,6 @@
 package rootbroker
 
 import (
-	"encoding/json"
 	"errors"
 	"mcpshka/internal/transientunit"
 	"os"
@@ -84,22 +83,6 @@ func validateStateBackup(args []string) error {
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return errors.New("invalid backup identity")
 		}
-	}
-	return nil
-}
-
-func validateCodexBridge(args []string) error {
-	if len(args) != 2 || len(args[1]) > 12000 || !json.Valid([]byte(args[1])) {
-		return errors.New("invalid Codex request")
-	}
-	switch args[0] {
-	case "sessions_list", "session_read", "task_submit", "task_status", "task_cancel":
-	default:
-		return errors.New("unsupported Codex action")
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(args[1]), &fields); err != nil || fields == nil {
-		return errors.New("Codex object required")
 	}
 	return nil
 }

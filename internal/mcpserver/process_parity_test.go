@@ -7,8 +7,6 @@ import (
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -82,40 +80,4 @@ func TestProcessParityThroughMCP(t *testing.T) {
 		t.Fatal(list)
 	}
 	parityCall(t, a, "proc_kill", map[string]any{"session_id": id})
-}
-func TestSearchParityThroughMCP(t *testing.T) {
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "a.go"), []byte("needle\nneedle\n"), 0600)
-	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("needle\n"), 0600)
-	p := &policy.Policy{AllowedWorkdirs: []string{dir}}
-	m, err := jobs.New(t.TempDir(), p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close(time.Second)
-	s := New(m, filesystem.New(p))
-	a, b := parityClient(t, s, "a"), parityClient(t, s, "b")
-	start := parityCall(t, a, "search_start", map[string]any{"path": dir, "pattern": "needle", "glob": "*.go", "max_results": 1, "idempotency_key": "search-one"})
-	id := start["id"].(string)
-	parityDenied(t, b, "search_more", map[string]any{"id": id})
-	own := parityCall(t, a, "list_searches", nil)["sessions"].([]any)
-	foreign := parityCall(t, b, "list_searches", nil)["sessions"].([]any)
-	if len(own) != 1 || own[0] != id || len(foreign) != 0 {
-		t.Fatal(own, foreign)
-	}
-	out := parityCall(t, a, "search_more", map[string]any{"id": id})
-	matches := out["matches"].([]any)
-	if len(matches) != 1 || matches[0].(map[string]any)["line"] != float64(1) {
-		t.Fatal(out)
-	}
-	cursor := out["cursor"].(string)
-	out = parityCall(t, a, "search_more", map[string]any{"id": id, "cursor": cursor})
-	if out["matches"].([]any)[0].(map[string]any)["line"] != float64(2) {
-		t.Fatal(out)
-	}
-	parityCall(t, a, "search_stop", map[string]any{"id": id})
-	if got := parityCall(t, a, "list_searches", nil)["sessions"].([]any); len(got) != 0 {
-		t.Fatal(got)
-	}
-	parityDenied(t, a, "search_more", map[string]any{"id": id})
 }

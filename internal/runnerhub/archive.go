@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mcpshka/internal/sqlitecli"
@@ -110,6 +111,18 @@ func (h *Hub) Archive(ctx context.Context, j Job) error {
 	return nil
 }
 
+// gitSupported: MCPshka snapshot tests call git --no-lazy-fetch (2.44+); an
+// older runner git fails them with exit 129 (07.12, GitVerse ubuntu-latest).
+func gitSupported(version string) bool {
+	parts := strings.SplitN(version, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	return err1 == nil && err2 == nil && (major > 2 || major == 2 && minor >= 44)
+}
+
 //go:embed setup.sh
 var setupScript string
 
@@ -119,6 +132,9 @@ func Setup(origin string) []byte {
 }
 
 func needMet(need string, caps map[string]string) bool {
+	if need == "git" {
+		return gitSupported(caps[need])
+	}
 	if need == "sqlite3" {
 		version, ok := strings.CutSuffix(caps[need], "+fts5")
 		return ok && sqlitecli.Supported(version)

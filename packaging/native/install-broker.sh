@@ -4,14 +4,9 @@ umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BROKER_SOURCE="$ROOT_DIR/bin/mcpshka-broker"
-TERMINAL_SOURCE="$ROOT_DIR/bin/mcpshka-container-terminal"
 BROKER_TARGET="/usr/local/libexec/mcpshka-broker"
 TRAFFIC_RUNS_ROOT="/var/lib/diag/traffic-runs"
 INSTALLER_TARGET="/usr/local/libexec/mcpshka-install-broker"
-SELF_DEPLOY_SOURCE="$ROOT_DIR/packaging/native/release-gate.py"
-SELF_DEPLOY_TARGET="/usr/local/libexec/mcpshka-self-deploy"
-GUARDED_DEPLOY_SOURCE="$ROOT_DIR/packaging/native/self-deploy.sh"
-GUARDED_DEPLOY_TARGET="/usr/local/libexec/mcpshka-self-deploy-guarded"
 RESCUE_SOURCE="$ROOT_DIR/packaging/native/rescue.py"
 RESCUE_TARGET="/usr/local/libexec/mcpshka-rescue.py"
 MIGRATION_SOURCE="$ROOT_DIR/packaging/native/migrate-service-user.sh"
@@ -31,8 +26,8 @@ BROKER_SOCKET="/run/mcpshka-broker/broker.sock"
 
 if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
 # Only an independently reviewed root-owned snapshot may feed this installer.
-python3 -I -S - "$BROKER_SOURCE" "$TERMINAL_SOURCE" "$UNIT_SOURCE" \
-  "$SELF_DEPLOY_SOURCE" "$GUARDED_DEPLOY_SOURCE" "$MIGRATION_SOURCE" "$AUTH_MIGRATOR_SOURCE" \
+python3 -I -S - "$BROKER_SOURCE" "$UNIT_SOURCE" \
+  "$MIGRATION_SOURCE" "$AUTH_MIGRATOR_SOURCE" \
   "$USER_UNIT_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh" \
   "$ROOT_DIR/packaging/native/release-probe.py" \
   "$ROOT_DIR/packaging/native/state-store.py" \
@@ -61,7 +56,7 @@ _verify_inputs(sys.argv[1:], 0)
 RELEASE_INPUTS
 if [[ ! -x "$BROKER_SOURCE" ]]; then echo "missing broker binary: $BROKER_SOURCE" >&2; exit 1; fi
 if [[ ! -f "$UNIT_SOURCE" || -L "$UNIT_SOURCE" ]]; then echo "missing/unsafe broker unit: $UNIT_SOURCE" >&2; exit 1; fi
-for helper in "$GUARDED_DEPLOY_SOURCE" "$MIGRATION_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh"; do
+for helper in "$MIGRATION_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh"; do
   [[ -f "$helper" && ! -L "$helper" && -x "$helper" ]] || { echo "missing/unsafe root helper: $helper" >&2; exit 1; }
   bash -n "$helper"
 done
@@ -80,14 +75,12 @@ install -d -o root -g root -m 0700 /var/lib/mcpshka-executor/candidates
 install -d -o root -g root -m 0711 /var/lib/mcpshka-ci-scratch
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
-install -o root -g root -m 0755 "$TERMINAL_SOURCE" /usr/local/libexec/mcpshka-container-terminal
+rm -f /usr/local/libexec/mcpshka-container-terminal # 0.27.0 R-10: Docker terminal removed
 install -d -o root -g mcpshka -m 2770 "$TRAFFIC_RUNS_ROOT"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/install-broker.sh" "$INSTALLER_TARGET"
-install -o root -g root -m 0755 "$SELF_DEPLOY_SOURCE" "$SELF_DEPLOY_TARGET"
-install -o root -g root -m 0755 "$GUARDED_DEPLOY_SOURCE" "$GUARDED_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/release-probe.py" /usr/local/libexec/mcpshka-release-probe.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-store.py" /usr/local/libexec/mcpshka-state-store.py
-install -o root -g root -m 0755 "$ROOT_DIR/packaging/cloud/dispatch.py" /usr/local/libexec/mcpshka-cloud-agent.py
+rm -f /usr/local/libexec/mcpshka-cloud-agent.py # 0.27.0 R-10: cloud agent removed
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/gitverse/snapshot_immutable.py" /usr/local/libexec/mcpshka-cloud-snapshot.py
 install -o root -g root -m 0755 "$RESCUE_SOURCE" "$RESCUE_TARGET"
 install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"

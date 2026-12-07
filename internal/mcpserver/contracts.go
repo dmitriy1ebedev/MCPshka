@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/gitops"
+	"mcpshka/internal/mcpserver/releasetools"
 	"mcpshka/internal/toolcontract"
 	"strings"
 	"sync"
@@ -14,7 +15,6 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/cardflag"
-	"mcpshka/internal/cardlane"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -30,7 +30,6 @@ var mutationContracts = toolcontract.Contracts
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
 	cardFlags        *cardflag.Store
-	cardObserver     *cardlane.Observer
 	catalogMu        sync.RWMutex
 	compositeMu      sync.Mutex
 	dynamicContracts map[string]mutationContract
@@ -115,14 +114,6 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			probe = "admin_archive_status"
 			in = map[string]any{"session_id": request.SessionID, "scope": request.Scope}
 		}
-		if isCodexSessionCompat(name, in) {
-			request, err := codexSessionCompatRequest(command)
-			if err != nil {
-				return contractEvidence{}, err
-			}
-			probe = "codex_session_creation_status"
-			in = map[string]any{"admin_session_id": request.AdminSessionID, "creation_key": request.CreationKey, "load_key": request.LoadKey}
-		}
 		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "executor-canary" {
 			_, request, err := executorCanaryRequest(command)
 			if err != nil {
@@ -203,12 +194,7 @@ func registerContractTools(r *toolRegistry) {
 				return nil, approval.Request{}, err
 			}
 		}
-		terminal := isDockerTerminal(in.Tool)
-		owner := ""
-		if terminal {
-			owner = uploadOwner(ctx)
-		}
-		out, err := toolcontract.RequestMutationApproval(r.approvals, in.Tool, normalized, terminal, owner)
+		out, err := toolcontract.RequestMutationApproval(r.approvals, in.Tool, normalized)
 		return nil, out, err
 	})
 }
@@ -236,7 +222,7 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 	if strings.HasPrefix(name, "storage_") || strings.HasPrefix(name, "backup_") || name == "knowledge_import_chat" || name == "memory_archive" {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
-	if toolcontract.SessionTool(name) || isDockerTerminal(name) {
+	if toolcontract.SessionTool(name) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
 	if exclusiveYield(name, input) || isRecoveryCompat(name, input) || isIntegrationMutation(name, input) {
@@ -273,8 +259,8 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 		opts.HandlerKey = uploadOwner(ctx) + "\x00" + in.Key
 	}
 	opts.DeploymentOutput = func() (map[string]any, bool) {
-		if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == reservedDeployOperation {
-			if id, e := reservedDeploymentID(in.Key, inner); e == nil {
+		if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == releasetools.ReservedDeployOperation {
+			if id, e := releasetools.ReservedDeploymentID(in.Key, inner); e == nil {
 				return map[string]any{"deployment_id": id}, true
 			}
 		}

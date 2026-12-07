@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/deploy"
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/homeguard"
@@ -12,13 +13,12 @@ import (
 	"mcpshka/internal/hostcleanup"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
-	"mcpshka/internal/rootbroker/codexdaemon"
 	"mcpshka/internal/rootbroker/diagtraffic"
 	"mcpshka/internal/selfprof"
 	"mcpshka/internal/statebackup"
 	"mcpshka/internal/storagefabric"
 	"mcpshka/internal/unitbus"
-	native "mcpshka/packaging/native"
+	"mcpshka/internal/upgrader"
 	"net"
 	"os"
 	"os/signal"
@@ -32,7 +32,6 @@ import (
 )
 
 func main() {
-	rootbroker.ReleaseGate = native.ReleaseGate
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -90,28 +89,6 @@ func main() {
 		if len(os.Args) != 3 || storagefabric.RunJob(os.Args[2]) != nil {
 			os.Exit(1)
 		}
-	case "codex-bridge":
-		if os.Geteuid() != 0 {
-			os.Exit(2)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
-		ok := codexdaemon.Bridge(ctx, os.Args[2:], os.Stdin, os.Stdout)
-		cancel()
-		if !ok {
-			os.Exit(1)
-		}
-	case "codex-session-worker":
-		if os.Geteuid() != 0 {
-			os.Exit(2)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-		defer cancel()
-		out, err := rootbroker.RunCodexSessionWorker(ctx, os.Args[2:])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Codex session worker:", err)
-			os.Exit(1)
-		}
-		json.NewEncoder(os.Stdout).Encode(out)
 	case "archive-worker":
 		if os.Geteuid() != 0 {
 			os.Exit(2)
@@ -172,6 +149,20 @@ func main() {
 			fmt.Fprintln(os.Stderr, "release retention:", err)
 			os.Exit(1)
 		}
+	case "coordinated-deploy-worker":
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := deploy.RunWorker(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "coordinated deploy:", err)
+			os.Exit(1)
+		}
+	case "coordinated-upgrade":
+		raw, err := upgrader.Main(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "coordinated upgrade:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "host-cleanup-worker":
 		raw, err := hostcleanup.RunWorker()
 		if err != nil {

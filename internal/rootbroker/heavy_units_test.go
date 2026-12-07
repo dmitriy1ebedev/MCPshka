@@ -13,13 +13,12 @@ func TestHeavyWorkersShareSchedulingClass(t *testing.T) {
 		"executor":     executorUnitArgs(id, id),
 		"sealed-test":  projectTestUnitArgs(id, id),
 		"module-build": moduleTestUnitArgs(id, id),
-		"integration":  integrationUnitArgs(executor.IntegrationLaunch{}),
+		"integration":  integrationBroker.UnitArgs(executor.IntegrationLaunch{}),
 		"agent-runner": agentTaskServiceArgs([]string{"agent-task", id, "owner", "0123456789abcdef", "codex", "/root/repos/example"}),
-		"console":      codexSessionServiceArgs(id),
 		"roadmap":      roadmapRunServiceArgs([]string{"roadmap-run", id, "owner", "/root/repos/example", "1", "1"}, id),
 	}
 	for _, action := range []string{"integration-test-prepare", "release-build-prepare", "integration-ci-prepare", "integration-gitverse-prepare"} {
-		_, args, err := integrationAdminServiceArgs([]string{action, id, "owner:test", "/root/repos/mcpshka", strings.Repeat("a", 40)})
+		_, args, err := integrationBroker.AdminServiceArgs([]string{action, id, "owner:test", "/root/repos/mcpshka", strings.Repeat("a", 40)})
 		if err != nil {
 			t.Fatal(err)
 		}

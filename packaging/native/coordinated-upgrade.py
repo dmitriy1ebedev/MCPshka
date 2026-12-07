@@ -178,10 +178,39 @@ def active(unit):
     except RuntimeError:
         return False
 
-def require_independent_tunnel():
+TUNNEL_DROPIN = Path("/etc/systemd/system/mcpshka-tunnel.service.d/50-mcpshka-independent.conf")
+TUNNEL_DROPIN_TEXT = (b"# Written by the coordinated upgrade (0.27.0 R-3): a release restarts the\n"
+                      b"# writers, the owner's tunnel must survive it.\n"
+                      b"[Unit]\nRequires=\nBindsTo=\nPartOf=\nWants=mcpshka.service network-online.target\n")
+
+
+def tunnel_coupled():
     dependencies = command("/usr/bin/systemctl", "show", "--value",
                            "--property=Requires,BindsTo,PartOf", TUNNEL).split()
-    if any(service.encode() in dependencies for service in WRITERS):
+    return any(service.encode() in dependencies for service in WRITERS)
+
+
+def require_independent_tunnel():
+    # An older installed tunnel unit Requires= a writer: the release would stop
+    # the owner's tunnel. Decouple it with a drop-in instead of a HOLD that
+    # needed hands (07.12, 0.26.0), then prove it took effect.
+    if not tunnel_coupled():
+        return
+    TUNNEL_DROPIN.parent.mkdir(mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".mcpshka-tunnel-", dir=TUNNEL_DROPIN.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(TUNNEL_DROPIN_TEXT)
+            f.flush()
+            os.fchmod(f.fileno(), 0o644)
+            os.fsync(f.fileno())
+        os.replace(tmp, TUNNEL_DROPIN)
+        sync_dir(TUNNEL_DROPIN.parent)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    command("/usr/bin/systemctl", "daemon-reload")
+    if tunnel_coupled():
         raise ValueError("tunnel unit stops with a release service: HOLD; install the updated tunnel unit")
 
 

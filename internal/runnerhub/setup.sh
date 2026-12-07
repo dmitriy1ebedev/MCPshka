@@ -54,6 +54,21 @@ while :; do
 done
 chmod 700 "$tmp"
 mv "$tmp" "$D/runner"
+# Cloud IDE images ship git < 2.44 (GigaIDE: 2.34): protected-git tests need
+# a newer one. It installs in the background with a time limit and is used from
+# the next start: a slow mirror must never keep the runner offline (07.12).
+gitok() { "$1" version 2>/dev/null | awk '{ split($3, v, "."); ok = v[1] > 2 || (v[1] == 2 && v[2] >= 44) } END { exit !ok }'; }
+if gitok "$D/git/bin/git"; then
+    PATH="$D/git/bin:$PATH"; export PATH
+elif ! gitok git; then
+    m=linux-64; [ "$arch" = arm64 ] && m=linux-aarch64
+    (
+        curl -fsSL --connect-timeout 10 --max-time 120 -o "$D/micromamba" "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-$m" &&
+            chmod 700 "$D/micromamba" &&
+            timeout 600 "$D/micromamba" create -y -q -r "$D/mamba" -p "$D/git.new" -c conda-forge git &&
+            gitok "$D/git.new/bin/git" && mv "$D/git.new" "$D/git"
+    ) >>"$D/log" 2>&1 </dev/null &
+fi
 nohup "$D/runner" --url "$U" --conf "$D/key.json" "$@" >>"$D/log" 2>&1 &
 START
 chmod 700 "$start"
@@ -83,5 +98,34 @@ cat >"$D/keeper.code-workspace" <<'WORKSPACE'
   }]}
 }
 WORKSPACE
-echo "Автозапуск IDE: откройте $D/keeper.code-workspace и разрешите автоматические задачи"
+# The space opens its default folder, not the keeper workspace: put the same
+# folder-open task there, so opening the space is enough (0.27.0 R-9). Files
+# of the owner's own are never overwritten.
+W=$(dirname "$D")
+mkdir -p "$W/.vscode"
+if [ ! -f "$W/.vscode/tasks.json" ] || grep -qs 'MCPshka pull runner' "$W/.vscode/tasks.json"; then
+  cat >"$W/.vscode/tasks.json" <<TASKS
+{"version": "2.0.0", "tasks": [{
+  "label": "MCPshka pull runner",
+  "type": "process",
+  "command": "/bin/sh",
+  "args": ["$D/start"],
+  "problemMatcher": [],
+  "runOptions": {"runOn": "folderOpen"},
+  "presentation": {"reveal": "silent", "panel": "dedicated"}
+}]}
+TASKS
+  auto=$W
+fi
+[ -f "$W/.vscode/settings.json" ] || echo '{"task.allowAutomaticTasks": "on"}' >"$W/.vscode/settings.json"
+for u in "$HOME/.local/share/code-server/User" "$HOME/.vscode-server/data/Machine"; do
+  if [ -d "$(dirname "$u")" ] && [ ! -f "$u/settings.json" ]; then
+    mkdir -p "$u" && echo '{"task.allowAutomaticTasks": "on"}' >"$u/settings.json"
+  fi
+done
+if [ -n "${auto:-}" ]; then
+  echo "Автозапуск: раннер стартует при открытии пространства ($W)"
+else
+  echo "Автозапуск IDE: откройте $D/keeper.code-workspace и разрешите автоматические задачи"
+fi
 echo "Журнал раннера: $D/log"

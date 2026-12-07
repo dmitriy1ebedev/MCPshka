@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -108,9 +107,20 @@ func TestLocalPreparationProducesGateCompatiblePair(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := out["candidate"].(string)
-	script := `import json,runpy,sys; g=runpy.run_path(sys.argv[1]); g['verify_local_authority'].__globals__['verify_local_authority']=lambda r: None; p=json.load(open(sys.argv[2])); r=json.load(open(sys.argv[3])); g['validate_plan'](p); g['validate_receipt'](r,p); assert p['ci_run']==0; assert g['sha'](g['canonical'](r))==p['ci_receipt_sha256']`
-	if raw, err := exec.Command("python3", "-I", "-S", "-c", script, "../../packaging/native/release-gate.py", candidate+".release-plan.json", candidate+".ci-receipt.json").CombinedOutput(); err != nil {
-		t.Fatalf("gate: %s %v", raw, err)
+	raw, err := os.ReadFile(candidate + ".release-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ParsePlan(raw)
+	if err != nil || plan.Schema != PlanSchema || plan.CIRun != 0 {
+		t.Fatalf("local plan: %+v %v", plan, err)
+	}
+	raw, err = os.ReadFile(candidate + ".ci-receipt.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plan.ValidateReceipt(raw); err != nil {
+		t.Fatal(err)
 	}
 	receipt.BrokerSHA = strings.Repeat("0", 64)
 	if _, err = runLocal(context.Background(), in, env, calls); err == nil {
@@ -303,8 +313,7 @@ func TestCollectedMiBCountsPartAndDone(t *testing.T) {
 	}
 }
 
-// 0.9.8 fallback: GitHub evidence counts only with its full required check
-// set, and the root gate (release-gate.py) names the same checks.
+// GitHub evidence requires the full check set.
 func TestLocalReceiptAcceptsFullGitHubEvidence(t *testing.T) {
 	base := `{"schema":"mcpshka.operator-verified-local/v1","provider":"h96-local","repository":"dmitriy1ebedev/mcpshka","source_sha":"` + strings.Repeat("a", 40) + `","head_sha":"` + strings.Repeat("a", 40) + `","tree":"` + strings.Repeat("b", 40) + `","source_digest":"` + strings.Repeat("c", 64) + `","build_permit":"` + strings.Repeat("d", 32) + `","build_env_digest":"` + strings.Repeat("e", 64) + `","binary_sha256":"` + strings.Repeat("f", 64) + `","broker_binary_sha256":"` + strings.Repeat("1", 64) + `","test_evidence":{"kind":"github","id":"` + strings.Repeat("2", 32) + `","tree":"` + strings.Repeat("b", 40) + `","conclusion":"success","suites":SUITES}}`
 	suites := map[string]string{}
@@ -320,15 +329,7 @@ func TestLocalReceiptAcceptsFullGitHubEvidence(t *testing.T) {
 	if _, err := ParseLocalReceipt([]byte(strings.Replace(base, "SUITES", string(part), 1))); err == nil {
 		t.Fatal("incomplete GitHub evidence accepted")
 	}
-	gate, err := os.ReadFile("../../packaging/native/release-gate.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range cievidence.RequiredChecks {
-		if !strings.Contains(string(gate), "'"+c+"'") {
-			t.Fatalf("release-gate.py LOCAL_TEST_SUITES lacks %q", c)
-		}
-	}
+
 }
 
 func TestDistributedLocalReceiptRequiresAllShards(t *testing.T) {

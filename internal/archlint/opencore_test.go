@@ -20,12 +20,12 @@ var privatePackages = []string{
 
 var coreImporters = map[string]bool{
 	"cmd/mcpshka/main.go": true, "internal/hosttriage/triage.go": true, "internal/knowledgeops/knowledge.go": true,
-	"internal/mcpserver/capability_registry.go": true, "internal/mcpserver/diag_release_tools.go": true,
+	"internal/mcpserver/capability_registry.go": true, "internal/mcpserver/releasetools/diag_release_tools.go": true,
 	"internal/mcpserver/ha_tools.go": true, "internal/mcpserver/health_tools.go": true, "internal/mcpserver/host_triage.go": true,
 	"internal/mcpserver/media_stream.go": true, "internal/mcpserver/server_deps.go": true, "internal/mcpserver/server.go": true,
 	"internal/mcpserver/tools_network.go": true, "internal/mcpserver/webos_test_tool.go": true,
 	"internal/ownerweb/connections_api.go": true, "internal/ownerweb/connections.go": true, "internal/ownerweb/connections_providers.go": true,
-	"internal/rootbroker/admin_session.go": true, "internal/rootbroker/diag_release.go": true, "internal/rootbroker/integration_admin.go": true,
+	"internal/rootbroker/admin_session.go": true, "internal/rootbroker/diag_release.go": true, "internal/brokerintegration/admin.go": true,
 	"internal/rootbroker/rootbroker.go": true, "internal/rootbroker/server.go": true,
 	"internal/toolcontract/status.go": true, "internal/toolcontract/tool_types.go": true,
 	"internal/tools/health/collector.go": true, "internal/tools/knowledgetools/diag.go": true, "internal/tools/networktools/network.go": true,

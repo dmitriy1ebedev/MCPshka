@@ -14,13 +14,14 @@ import (
 	"mcpshka/internal/candidateimage"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/upgrader"
 )
 
 const (
 	DefaultRepoRoot           = "/root/repos/mcpshka"
 	DefaultTarget             = "/usr/local/bin/mcpshka"
 	DefaultSystemdRun         = "/usr/bin/systemd-run"
-	InstalledSelfDeploy       = "/usr/local/libexec/mcpshka-self-deploy"
+	InstalledSelfDeploy       = "/usr/local/libexec/mcpshka-self-deploy" // Historical deployment fences.
 	InstalledServiceMigration = "/usr/local/libexec/mcpshka-migrate-service-user"
 )
 
@@ -175,15 +176,6 @@ func (s *Service) StartReserved(ctx context.Context, path, candidate, expectedVe
 	if !strings.HasPrefix(base, "mcpshka-") || !strings.HasSuffix(base, ".candidate") {
 		return Result{}, fmt.Errorf("candidate name must match mcpshka-*.candidate")
 	}
-	// The installed release gate requires sealed CI evidence, not a raw binary.
-	// Fail before recording an accepted deploy that cannot run.
-	if brokerclient.Enabled() {
-		for _, suffix := range []string{".release-plan.json", ".ci-receipt.json"} {
-			if _, err := os.Stat(candidateReal + suffix); err != nil {
-				return Result{}, fmt.Errorf("guarded release evidence missing (%s): HOLD: %w", suffix, err)
-			}
-		}
-	}
 	info, err := os.Stat(candidateReal)
 	if err != nil {
 		return Result{}, err
@@ -192,48 +184,17 @@ func (s *Service) StartReserved(ctx context.Context, path, candidate, expectedVe
 		return Result{}, fmt.Errorf("candidate is not an executable regular file")
 	}
 
-	helper := filepath.Join(s.repoRoot, "packaging", "native", "self-deploy.sh")
-	if brokerclient.Enabled() {
-		helper = InstalledSelfDeploy
-	}
-	helperReal := helper
-	if helper != InstalledSelfDeploy {
-		helperReal, err = s.policy.ResolveExisting(helper)
-		if err != nil {
-			return Result{}, err
-		}
-		if helperReal != helper {
-			return Result{}, fmt.Errorf("self-deploy helper must not be redirected")
-		}
-	}
-	if helper == InstalledSelfDeploy {
-		if err := validateRootOwnedHelper(helperReal); err != nil {
-			return Result{}, fmt.Errorf("installed self-deploy helper: %w", err)
-		}
-	} else {
-		helperInfo, err := os.Stat(helperReal)
-		if err != nil {
-			return Result{}, err
-		}
-		if !helperInfo.Mode().IsRegular() || helperInfo.Mode().Perm()&0111 == 0 {
-			return Result{}, fmt.Errorf("self-deploy helper is not executable")
-		}
-	}
-
-	currentVersion, err := binaryVersion(ctx, s.target)
+	pins, err := pairedPlan(candidateReal)
 	if err != nil {
-		return Result{}, fmt.Errorf("current binary: %w", err)
+		return Result{}, fmt.Errorf("paired release plan: %w", err)
 	}
-	targetVersion, err := binaryVersion(ctx, candidateReal)
-	if err != nil {
-		return Result{}, fmt.Errorf("candidate binary: %w", err)
+	if pins.Version != expectedVersion {
+		return Result{}, fmt.Errorf("candidate version %q does not match expected_version %q", pins.Version, expectedVersion)
 	}
-	if targetVersion != expectedVersion {
-		return Result{}, fmt.Errorf("candidate version %q does not match expected_version %q", targetVersion, expectedVersion)
+	if _, err := os.Stat(candidateReal + ".ci-receipt.json"); err != nil {
+		return Result{}, upgrader.Hold("release receipt missing or unreadable")
 	}
-	if targetVersion == currentVersion {
-		return Result{}, fmt.Errorf("candidate version %q is already installed", targetVersion)
-	}
+	targetVersion, currentVersion := pins.Version, pins.CurrentVersion
 
 	id := reservedID
 	if id == "" {
@@ -267,10 +228,10 @@ func (s *Service) StartReserved(ctx context.Context, path, candidate, expectedVe
 		"--collect",
 		"--no-block",
 		"--property=Type=oneshot",
-		"--property=TimeoutStartSec=300s",
+		"--property=TimeoutStartSec=infinity", // The installer bounds its operations, including automatic rollback.
 		"--property=UMask=0077",
-		helperReal,
-		"deploy",
+		"/usr/local/libexec/mcpshka-broker",
+		"coordinated-deploy-worker",
 		id,
 		candidateReal,
 		targetVersion,

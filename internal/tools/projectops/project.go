@@ -290,7 +290,13 @@ func Register(add func(tooldef.Def), d Deps) {
 			startLocal := func() (jobs.Snapshot, error) {
 				return manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			}
-			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !opts.LightTest && !in.Local && !d.LocalOnly && d.Write != nil {
+			// The whole module goes off-box too (0.27.0 R-5): 07.12 a bare
+			// project_test ran all 208 packages on H96. local=true still runs here.
+			if plan.Kind == "go" && in.Run == "" && !opts.LightTest && !in.Local && !d.LocalOnly && d.Write != nil {
+				packages := in.Packages
+				if len(packages) == 0 {
+					packages = []string{"./..."}
+				}
 				snapshot := func(ctx context.Context, root string) (commit string, err error) {
 					err = d.Write(ctx, []string{root}, in.LeaseToken, func(string) error {
 						commit, err = offbox.SnapshotCommit(ctx, root)
@@ -305,7 +311,7 @@ func Register(add func(tooldef.Def), d Deps) {
 						return job.ID, err
 					}
 				}
-				job, err := offbox.Default.Route(ctx, plan.Root, in.Packages, int(timeout), snapshot, fallback)
+				job, err := offbox.Default.Route(ctx, plan.Root, packages, int(timeout), snapshot, fallback)
 				if err != nil {
 					return ProjectTestResult{}, failure.BeforeDispatch(err)
 				}

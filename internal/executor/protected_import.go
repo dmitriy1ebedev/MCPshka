@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/protectedgit"
 )
 
 type ProtectedImport struct {
@@ -51,7 +53,7 @@ func ImportProtectedIntegration(ctx context.Context, id string) (ProtectedImport
 		if _, e := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, a.Repository, 0); e != nil {
 			return ErrHold
 		}
-		if e := verifyProtectedRepositoryStorage(ctx, a.Repository); e != nil {
+		if e := protectedgit.VerifyStorage(ctx, a.Repository.CommonDir, a.Repository.Device, a.Repository.Inode); e != nil {
 			return ErrHold
 		}
 		root, e := os.OpenRoot(a.Repository.CommonDir)
