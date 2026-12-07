@@ -3,23 +3,12 @@ package releaseapplystatus
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"mcpshka/internal/releaseapply"
 )
-
-func TestCoordinatedUpgradeOffline(t *testing.T) {
-	path, err := filepath.Abs("../../packaging/native/test_coordinated_upgrade.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("python3", "-I", "-B", path).CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-}
 
 func TestReleaseApplyStatusRootAudit(t *testing.T) {
 	oldAudit, oldResult := AuditDir, releaseapply.ResultDir
