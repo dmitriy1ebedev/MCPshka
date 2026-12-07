@@ -14,8 +14,12 @@ import (
 // 32-character link and open only its first line.
 const ShortLen = 8
 
-// Pending is one resolvable approval.
-type Pending struct{ ID, Scope string }
+// Pending is one resolvable approval. Replaced: the link itself had no
+// pending approval, and this is the owner's latest one instead (MCP-342).
+type Pending struct {
+	ID, Scope string
+	Replaced  bool
+}
 
 // Store describes where pending sessions live and which are eligible.
 type Store struct {
@@ -49,14 +53,18 @@ func (s Store) Resolve(prefix string, now time.Time) (Pending, error) {
 	}
 	var best session
 	var bestAt time.Time
-	found := 0
+	found, expired, cancelled := 0, 0, 0
 	for _, name := range names {
 		raw, err := s.Read(name)
 		if err != nil {
 			continue
 		}
 		var p session
-		if json.Unmarshal(raw, &p) != nil || !hex(p.ID, 32) || p.Cancelled || filepath.Base(name) != "passkey-"+p.ID+".json" || !s.Scopes[p.Scope] {
+		if json.Unmarshal(raw, &p) != nil || !hex(p.ID, 32) || filepath.Base(name) != "passkey-"+p.ID+".json" || !s.Scopes[p.Scope] {
+			continue
+		}
+		if p.Cancelled {
+			cancelled++
 			continue
 		}
 		created := p.CreatedAt
@@ -64,6 +72,7 @@ func (s Store) Resolve(prefix string, now time.Time) (Pending, error) {
 			created = p.ExpiresAt.Add(-s.ChallengeTTL)
 		}
 		if now.Sub(created) > s.PlanTTL {
+			expired++
 			continue
 		}
 		found++
@@ -71,8 +80,23 @@ func (s Store) Resolve(prefix string, now time.Time) (Pending, error) {
 			best, bestAt = p, created
 		}
 	}
+	if found == 0 && prefix != "" {
+		// A stale link in an in-app browser was a dead end (iPad, 06.12):
+		// offer the owner's current request; Face ID still decides.
+		if latest, err := s.Resolve("latest", now); err == nil {
+			latest.Replaced = true
+			return latest, nil
+		}
+		switch {
+		case expired > 0:
+			return Pending{}, errors.New("эта ссылка истекла, других ожидающих подтверждений нет")
+		case cancelled > 0:
+			return Pending{}, errors.New("этот запрос отменён, других ожидающих подтверждений нет")
+		}
+		return Pending{}, errors.New("по ссылке ничего не ждёт: уже подтверждено или ссылка чужая; других ожидающих подтверждений нет")
+	}
 	if found == 0 {
-		return Pending{}, errors.New("no pending approval for this link")
+		return Pending{}, errors.New("ожидающих подтверждений нет")
 	}
 	if prefix != "" && found > 1 {
 		return Pending{}, errors.New("approval link is ambiguous: use the full link")

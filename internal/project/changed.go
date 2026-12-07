@@ -56,7 +56,7 @@ func HasFewTestPackages(plan TestPlan) bool {
 		return false
 	}
 	if !slices.ContainsFunc(packages, func(pkg string) bool { return strings.Contains(pkg, "...") }) {
-		return true
+		return !heavyTests(plan.Root, packages)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -176,4 +176,22 @@ func changedTest(plan TestPlan) TestPlan {
 	plan.Args = append([]string{"test", "-p", "1"}, packages...)
 	plan.Reason = reason + "; обязательные архитектурные проверки включены"
 	return plan
+}
+
+// heavyTestBytes: with no timing history, a package whose tests are larger
+// than this is not "light". mcpserver (540 KiB of tests, 6+ min) ran on H96 on
+// one core instead of off-box (06.12); rootbroker (178 KiB) takes 6 s.
+const heavyTestBytes = 200 << 10
+
+func heavyTests(root string, packages []string) bool {
+	var total int64
+	for _, pkg := range packages {
+		names, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(pkg), "*_test.go"))
+		for _, name := range names {
+			if fi, err := os.Stat(name); err == nil {
+				total += fi.Size()
+			}
+		}
+	}
+	return total > heavyTestBytes
 }

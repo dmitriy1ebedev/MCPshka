@@ -34,10 +34,21 @@ func TestResolveAndShortestLink(t *testing.T) {
 	if got := s.Link("https://x", a, now); got != "https://x/approval/"+a[:9] {
 		t.Fatalf("link = %s", got)
 	}
-	for _, bad := range []string{"cccccccc", "dddddddd", "short", "ZZZZZZZZ"} {
+	// A stale or foreign link leads to the current request, marked replaced.
+	for _, stale := range []string{"cccccccc", "dddddddd"} {
+		if p, err := s.Resolve(stale, now); err != nil || p.ID != b || !p.Replaced {
+			t.Fatalf("%s = %+v %v", stale, p, err)
+		}
+	}
+	for _, bad := range []string{"short", "ZZZZZZZZ"} {
 		if _, err := s.Resolve(bad, now); err == nil {
 			t.Fatalf("%s resolved", bad)
 		}
+	}
+	// Nothing pending at all: the reason, not a bare "no pending".
+	empty := Store{Dir: dir, PlanTTL: time.Hour, ChallengeTTL: 5 * time.Minute, Scopes: map[string]bool{"admin": true}, Read: os.ReadFile}
+	if _, err := empty.Resolve("dddddddd", now.Add(2*time.Hour)); err == nil || !strings.Contains(err.Error(), "истекла") {
+		t.Fatalf("expired reason: %v", err)
 	}
 	if s.Link("https://x", "bad", now) != "" {
 		t.Fatal("invalid id linked")
