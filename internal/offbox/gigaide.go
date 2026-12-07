@@ -37,7 +37,7 @@ func (d *Driver) requestGigaIDE(ctx context.Context, j runnerhub.Job) bool {
 		return false
 	}
 	if queued > 0 {
-		d.sendGigaIDE(ctx, webpush.Message{Title: "MCPshka", Body: fmt.Sprintf("Открой GigaIDE: %d задач ждут", queued), URL: open, Tag: "gigaide-open"})
+		d.sendGigaIDE(ctx, webpush.Message{Title: "MCPshka", Body: fmt.Sprintf("Раннер GigaIDE не на связи, ждут задач: %d. Пространство открыто — значит раннер не зарегистрирован: токен на странице «Раннеры»", queued), URL: open, Tag: "gigaide-open"})
 	}
 	return true
 }
