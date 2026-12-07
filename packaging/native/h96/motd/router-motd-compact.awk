@@ -39,7 +39,7 @@ END {
  lok=(index(lane,"ok ")>0)
  ping_faults=a(lane,"пинг-сбои ","[0-9]+/[0-9]+")
  split(ping_faults,pings,"/")
- lane_warn=(pings[1]+0>0)
+ lane_warn=(pings[1]+0>0 && pings[1]*2>=pings[2])
  # First failing exit by its short name (soshelper-nl-1 -> nl-1).
  ping_exit=a(lane,"(10м): ","[A-Za-z0-9_.-]+")
  if(match(ping_exit,/[A-Za-z0-9_.]+-[0-9]+$/))ping_exit=substr(ping_exit,RSTART,RLENGTH)
