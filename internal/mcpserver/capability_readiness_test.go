@@ -30,8 +30,21 @@ func TestBootstrapReadinessReportsFirstBackendBlocker(t *testing.T) {
 		{Name: "b_blocked", State: readiness.Blocked, Reason: "required worker unavailable"},
 		{Name: "c_degraded", State: readiness.Degraded, Reason: "cache unavailable"},
 	})
-	if out.Ready || out.Blocker != "b_blocked: required worker unavailable" || out.NextSafeAction == nil || out.NextSafeAction.Tool != "capability_selftest" {
-		t.Fatalf("%+v", out)
+	if out.Ready || !strings.HasPrefix(out.Blocker, "b_blocked: required worker unavailable") || out.NextSafeAction == nil || out.NextSafeAction.Tool != "project_context" {
+		t.Fatalf("non-work blocker must not send the agent to diagnostics: %+v", out)
+	}
+	work := CapabilityBootstrap{BackendHealthy: "false"}
+	work.SetBootstrapReadiness([]CapabilityReadiness{
+		{Name: "b_blocked", State: readiness.Blocked, Reason: "x"},
+		{Name: "fs_read", State: readiness.Blocked, Reason: "root unavailable"},
+	})
+	if work.Blocker != "fs_read: root unavailable" || work.NextSafeAction == nil || work.NextSafeAction.Tool != "capability_selftest" {
+		t.Fatalf("blocked work tool must lead to self-test: %+v", work)
+	}
+	unknown := CapabilityBootstrap{BackendHealthy: "unknown"}
+	unknown.SetBootstrapReadiness([]CapabilityReadiness{{Name: "admin_session", State: readiness.Preflight}})
+	if unknown.NextSafeAction == nil || unknown.NextSafeAction.Tool != "project_context" {
+		t.Fatalf("missing evidence is not a blocker: %+v", unknown)
 	}
 	c := fullCatalogClient(t)
 	boot := catalogCall(t, c, "capabilities_bootstrap", map[string]any{})

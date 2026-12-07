@@ -17,6 +17,9 @@ import (
 const leaseAcquireOperation = "project_lease_acquire_atomic/v1"
 
 func acquireProjectLease(ctx context.Context, d *serverDeps, in ProjectLeaseAcquireInput) (projectlease.AcquireResult, error) {
+	if held, ok := d.leases.HeldByCaller(ctx, in.Path); ok {
+		return held, nil
+	}
 	key := mutationReceiptKey(ctx, "project_lease_acquire", in.IdempotencyKey, nil)
 	payload := struct{ Path, Owner string }{in.Path, in.Owner}
 	execution := sha256.Sum256([]byte(key))
