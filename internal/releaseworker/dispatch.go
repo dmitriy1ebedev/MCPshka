@@ -1,4 +1,4 @@
-package releaseapply
+package releaseworker
 
 import (
 	"bytes"
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"mcpshka/internal/releaseapply"
 	"mcpshka/internal/transientunit"
 )
 
@@ -30,7 +31,7 @@ func Dispatch(ctx context.Context, args []string, worker string) ([]byte, error)
 	cmd.Stdout, cmd.Stderr = out, stderr
 	started := time.Now()
 	if err := cmd.Run(); err != nil || out.truncated || !json.Valid(out.Bytes()) {
-		if raw, ok := Result(version, started); ok {
+		if raw, ok := releaseapply.Result(version, started); ok {
 			return raw, nil // the apply restarted us before the pipe delivered
 		}
 		return nil, fmt.Errorf("release apply staging failed (%v), nothing installed unless %s exists; inspect unit %s: %.2048s", err, Unit(version), unit, bytes.TrimSpace(stderr.Bytes()))

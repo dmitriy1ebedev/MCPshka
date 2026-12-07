@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"mcpshka/internal/releaseapply"
+	"mcpshka/internal/releaseworker"
 	"os"
 	"regexp"
 	"time"
 )
 
 // release-apply SESSION OWNER VERSION STORE BUILD_PERMIT TEST_PERMIT installs
-// a paired release under the owner's Face ID window; see releaseapply.RunWorker.
+// a paired release under the owner's Face ID window; see releaseworker.RunWorker.
 var releaseVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
 
 func validateReleaseApply(args []string) error {
@@ -41,7 +42,7 @@ func runReleaseApply(ctx context.Context, args []string) ([]byte, error) {
 		return nil, err
 	}
 	lock.Close()
-	return releaseapply.Dispatch(ctx, args[3:], "release-apply-worker")
+	return releaseworker.Dispatch(ctx, args[3:], "release-apply-worker")
 }
 
 // RunOwnerReleaseApply is available only through the installed broker CLI.
@@ -56,7 +57,7 @@ func RunOwnerReleaseApply(args []string) ([]byte, error) {
 		if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-broker"); err != nil {
 			return nil, err
 		}
-		return releaseapply.Dispatch(context.Background(), args[1:], "release-owner-apply-worker")
+		return releaseworker.Dispatch(context.Background(), args[1:], "release-owner-apply-worker")
 	default:
 		return nil, errors.New("owner release operation must be check or apply")
 	}
@@ -65,11 +66,8 @@ func RunOwnerReleaseApply(args []string) ([]byte, error) {
 // ReleaseApplyResult is what the root worker reports.
 type ReleaseApplyResult = releaseapply.WorkerResult
 
-// ReleaseApplyResult is what the root worker reports.
-type ReleaseApplyResult = releaseapply.WorkerResult
-
-// RunReleaseApplyWorker is releaseapply.RunWorker (kept for cmd/mcpshka-broker).
-var RunReleaseApplyWorker = releaseapply.RunWorker
+// RunReleaseApplyWorker is releaseworker.RunWorker (kept for cmd/mcpshka-broker).
+var RunReleaseApplyWorker = releaseworker.RunWorker
 
 func hexSHA(raw []byte) string { return releaseapply.HexSHA(raw) }
 

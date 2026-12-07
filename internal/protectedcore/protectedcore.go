@@ -85,6 +85,7 @@ var components = []Component{
 			"internal/containerterminal/",
 			"internal/rootbroker/",
 			"internal/releaseapply/",
+			"internal/releaseworker/",
 			"internal/hostevents/",
 			"internal/brokerdocker/",
 			"internal/tools/cloud/",

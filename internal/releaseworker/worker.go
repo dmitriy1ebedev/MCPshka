@@ -1,4 +1,7 @@
-package releaseapply
+// Package releaseworker is the root release worker: it proves the sealed
+// receipt against the protected main and starts the install helper. Kept
+// apart from releaseapply, which brokerclient imports (0.27.0 REFACTOR).
+package releaseworker
 
 import (
 	"bytes"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"mcpshka/internal/executor"
+	"mcpshka/internal/releaseapply"
 	"mcpshka/internal/transientunit"
 )
 
@@ -76,7 +80,7 @@ func RunWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 		return nil, fmt.Errorf("sealed release receipt: %w", err)
 	}
 	if ownerConsole {
-		if err := CheckOwnerEvidence(version, receipt.TestEvidence.Kind, receipt.TestEvidence.Suites["checks (release-arm64)"]); err != nil {
+		if err := releaseapply.CheckOwnerEvidence(version, receipt.TestEvidence.Kind, receipt.TestEvidence.Suites["checks (release-arm64)"]); err != nil {
 			return nil, err
 		}
 	}
@@ -104,16 +108,16 @@ func RunWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 	images := map[string][]byte{}
 	for name, want := range map[string]string{"controller": receipt.BinarySHA, "broker": receipt.BrokerSHA} {
 		raw, err := os.ReadFile(filepath.Join(artifacts, name))
-		if err != nil || HexSHA(raw) != want {
+		if err != nil || releaseapply.HexSHA(raw) != want {
 			return nil, fmt.Errorf("sealed %s image differs from its receipt: HOLD", name)
 		}
 		images[name] = raw
 	}
-	current, err := CurrentVersion(versionRE.MatchString)
+	current, err := releaseapply.CurrentVersion(versionRE.MatchString)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckCardReceipt(receipt.TestEvidence.Kind, receipt.Kind, receipt.StoreID, receipt.CardVersion, store, version, current); err != nil {
+	if err := releaseapply.CheckCardReceipt(receipt.TestEvidence.Kind, receipt.Kind, receipt.StoreID, receipt.CardVersion, store, version, current); err != nil {
 		return nil, err
 	}
 	origin := ""
@@ -123,30 +127,30 @@ func RunWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 			return nil, errors.New("requested version is already running; reconcile release_apply_status: HOLD")
 		}
 		if checkOnly {
-			return json.Marshal(WorkerResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA, TestKind: receipt.TestEvidence.Kind, State: "EVIDENCE_VERIFIED", Origin: origin})
+			return json.Marshal(releaseapply.WorkerResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA, TestKind: receipt.TestEvidence.Kind, State: "EVIDENCE_VERIFIED", Origin: origin})
 		}
 	}
-	plan, err := Stage(version, current, receipt.Tree, images, files)
+	plan, err := releaseapply.Stage(version, current, receipt.Tree, images, files)
 	if err != nil {
 		return nil, err
 	}
-	helper := StagedHelper(version)
+	helper := releaseapply.StagedHelper(version)
 	check := exec.CommandContext(ctx, "/usr/bin/python3", "-I", helper, "--version", version, "--check")
 	check.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
 	if out, err := check.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("coordinated check refused: %.1024s", bytes.TrimSpace(out))
 	}
-	if err := RotateHelper(HelperTarget, files["coordinated-upgrade.py"]); err != nil {
+	if err := releaseapply.RotateHelper(HelperTarget, files["coordinated-upgrade.py"]); err != nil {
 		return nil, err
 	}
 	unit := Unit(version)
 	// Seal the report before the helper can restart our broker/pipe.
-	raw, err := json.Marshal(WorkerResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
+	raw, err := json.Marshal(releaseapply.WorkerResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
 		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING", Origin: origin})
 	if err != nil {
 		return nil, err
 	}
-	if err = SaveResult(version, raw); err != nil {
+	if err = releaseapply.SaveResult(version, raw); err != nil {
 		return nil, fmt.Errorf("apply report not saved; helper not started: %w", err)
 	}
 	apply := transientunit.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
@@ -154,7 +158,7 @@ func RunWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 	apply.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	if output, launchErr := apply.CombinedOutput(); launchErr != nil {
 		failed, _ := json.Marshal(map[string]string{"state": "HOLD", "version": version, "unit": unit, "reason": fmt.Sprintf("apply launch failed: %.1024s", bytes.TrimSpace(output))})
-		saveErr := SaveResult(version, failed)
+		saveErr := releaseapply.SaveResult(version, failed)
 		return nil, fmt.Errorf("apply not started: %w (report: %v)", launchErr, saveErr)
 	}
 	return raw, err
