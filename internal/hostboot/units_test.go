@@ -37,7 +37,9 @@ func TestBootUnitsStartBeforeMultiUser(t *testing.T) {
 					}
 				}
 			}
-			if parent != "" && (!slices.Contains(directives["Requires"], parent) || !slices.Contains(directives["After"], parent)) {
+			// P2-2: the tunnel only Wants mcpshka.service, so a binary swap
+			// restarting the server does not stop the tunnel.
+			if parent != "" && (!slices.Contains(append(directives["Requires"], directives["Wants"]...), parent) || !slices.Contains(directives["After"], parent)) {
 				t.Errorf("missing dependency or ordering on %s", parent)
 			}
 		})
