@@ -85,8 +85,10 @@ func runAdministrativeRetirement(ctx context.Context, args []string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-self-deploy"); err != nil {
-		return nil, err
+	if args[3] != legacyFenceID {
+		if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-self-deploy"); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-broker"); err != nil {
 		return nil, err

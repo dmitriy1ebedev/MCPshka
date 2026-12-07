@@ -165,16 +165,13 @@ func stagingFixture(t *testing.T) environment {
 	}
 	t.Cleanup(func() { artifactStatfs = previous })
 	parts := localPartsDir
-	localPartsDir = t.TempDir()
+	partsDir := privateTempDir(t)
+	localPartsDir = partsDir
 	t.Cleanup(func() { localPartsDir = parts })
-	repo := t.TempDir()
+	repo := privateTempDir(t)
 	os.Mkdir(filepath.Join(repo, "bin"), 0700)
-	os.MkdirAll(filepath.Join(repo, "packaging", "native"), 0700)
-	for _, name := range []string{"coordinated-upgrade.py", "release-gate.py", "self-deploy.sh"} {
-		os.WriteFile(filepath.Join(repo, "packaging", "native", name), []byte("reviewed fixture "+name), 0600)
-	}
 	env := environment{repo: repo, owner: uint32(os.Geteuid())}
-	for name, path := range map[string]*string{"controller": &env.controller, "broker": &env.broker, "guarded": &env.guarded, "gate": &env.gate} {
+	for name, path := range map[string]*string{"controller": &env.controller, "broker": &env.broker} {
 		*path = filepath.Join(repo, name)
 		os.WriteFile(*path, []byte("installed "+name), 0600)
 	}
@@ -192,4 +189,16 @@ func TestPreparationDiskReserveFailure(t *testing.T) {
 			t.Fatal("stage admitted low or unknown disk", err)
 		}
 	}
+}
+
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

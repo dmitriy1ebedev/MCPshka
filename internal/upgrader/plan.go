@@ -1,8 +1,4 @@
-// Package upgrader is the Go port of packaging/native/coordinated-upgrade.py
-// (0.27.0 R-7): the one-shot paired controller+broker install with durable
-// journal, backups and verified rollback. It reads the same plan and writes
-// the same journal (mcpshka.paired-upgrade-audit/v1), so status, Python and
-// Go recover each other's operations during the switch-over.
+// Package upgrader installs and recovers a paired controller and broker release.
 package upgrader
 
 import (
@@ -24,10 +20,8 @@ import (
 type Paths struct {
 	Bin, Root, Lock                         string
 	Controller, Broker                      string
-	Helper, Gate, Guarded                   string
-	GateSource, GuardedSource               string
+	Gate, Guarded                           string
 	BrokerResources, TunnelDropIn, HeavyDir string
-	Session                                 string
 }
 
 // Host is production.
@@ -37,15 +31,11 @@ var Host = Paths{
 	Lock:            "/run/mcpshka-self-deploy.lock",
 	Controller:      "/usr/local/bin/mcpshka",
 	Broker:          "/usr/local/libexec/mcpshka-broker",
-	Helper:          "/usr/local/libexec/mcpshka-coordinated-upgrade",
 	Gate:            "/usr/local/libexec/mcpshka-self-deploy",
 	Guarded:         "/usr/local/libexec/mcpshka-self-deploy-guarded",
-	GateSource:      "/root/repos/mcpshka/packaging/native/release-gate.py",
-	GuardedSource:   "/root/repos/mcpshka/packaging/native/self-deploy.sh",
 	BrokerResources: "/etc/systemd/system/mcpshka-broker.service.d/90-mcpshka-release-resources.conf",
 	TunnelDropIn:    "/etc/systemd/system/mcpshka-tunnel.service.d/50-mcpshka-independent.conf",
 	HeavyDir:        "/var/lib/mcpshka/heavy-queue",
-	Session:         "/var/lib/mcpshka-executor/admin-session-current.json",
 }
 
 func (p Paths) Audit() string { return filepath.Join(p.Root, "coordinated-upgrades") }
@@ -55,9 +45,10 @@ func (p Paths) PlanFile(version string) string {
 func (p Paths) RollbackReference() string { return p.Controller + ".previous" }
 
 const (
-	Tunnel        = "mcpshka-tunnel.service"
-	PlanSchema    = "mcpshka.coordinated-upgrade/v1"
-	JournalSchema = "mcpshka.paired-upgrade-audit/v1"
+	Tunnel           = "mcpshka-tunnel.service"
+	PlanSchema       = "mcpshka.coordinated-upgrade/v1"
+	NativePlanSchema = "mcpshka.coordinated-upgrade/v2"
+	JournalSchema    = "mcpshka.paired-upgrade-audit/v1"
 )
 
 // Writers stop before the swap; Services must all run afterwards.
@@ -96,16 +87,18 @@ type Plan struct {
 	CurrentBroker       string `json:"current_broker_sha256"`
 	ControllerCandidate string `json:"controller_candidate"`
 	BrokerCandidate     string `json:"broker_candidate"`
-	HelperSHA           string `json:"helper_sha256"`
-	GateSHA             string `json:"gate_sha256"`
-	GuardedSHA          string `json:"guarded_helper_sha256"`
-	CurrentGateSHA      string `json:"current_gate_sha256"`
-	CurrentGuardedSHA   string `json:"current_guarded_sha256"`
+	HelperSHA           string `json:"helper_sha256,omitempty"`
+	GateSHA             string `json:"gate_sha256,omitempty"`
+	GuardedSHA          string `json:"guarded_helper_sha256,omitempty"`
+	CurrentGateSHA      string `json:"current_gate_sha256,omitempty"`
+	CurrentGuardedSHA   string `json:"current_guarded_sha256,omitempty"`
 }
 
 var planFields = []string{"schema", "operation_id", "version", "current_version", "ci_run", "source_tree",
 	"controller_sha256", "broker_sha256", "current_controller_sha256", "current_broker_sha256",
-	"controller_candidate", "broker_candidate", "helper_sha256", "gate_sha256", "guarded_helper_sha256",
+	"controller_candidate", "broker_candidate"}
+
+var legacyFields = []string{"helper_sha256", "gate_sha256", "guarded_helper_sha256",
 	"current_gate_sha256", "current_guarded_sha256"}
 
 func SHA(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -116,19 +109,27 @@ func (p Paths) ParsePlan(raw []byte) (Plan, error) {
 	if err := strictObject(raw, &fields); err != nil {
 		return Plan{}, err
 	}
-	if len(fields) != len(planFields) {
-		return Plan{}, errors.New("invalid fixed plan")
-	}
-	for _, f := range planFields {
-		if _, ok := fields[f]; !ok {
-			return Plan{}, errors.New("invalid fixed plan")
-		}
-	}
 	var pl Plan
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&pl); err != nil || pl.Schema != PlanSchema {
+	if err := dec.Decode(&pl); err != nil {
 		return Plan{}, errors.New("invalid fixed plan")
+	}
+	required := planFields
+	switch pl.Schema {
+	case PlanSchema:
+		required = append(append([]string(nil), required...), legacyFields...)
+	case NativePlanSchema:
+	default:
+		return Plan{}, errors.New("invalid fixed plan")
+	}
+	if len(fields) != len(required) {
+		return Plan{}, errors.New("invalid fixed plan")
+	}
+	for _, f := range required {
+		if _, ok := fields[f]; !ok {
+			return Plan{}, errors.New("invalid fixed plan")
+		}
 	}
 	if ci := string(fields["ci_run"]); ci != strconv.FormatInt(pl.CIRun, 10) || pl.CIRun < 0 {
 		return Plan{}, errors.New("unverified source")
@@ -144,9 +145,11 @@ func (p Paths) ParsePlan(raw []byte) (Plan, error) {
 			return Plan{}, errors.New("invalid binary pin")
 		}
 	}
-	for _, v := range []string{pl.HelperSHA, pl.GateSHA, pl.GuardedSHA, pl.CurrentGateSHA, pl.CurrentGuardedSHA} {
-		if !hex64.MatchString(v) {
-			return Plan{}, errors.New("untrusted root helper pin")
+	if pl.Schema == PlanSchema {
+		for _, v := range []string{pl.HelperSHA, pl.GateSHA, pl.GuardedSHA, pl.CurrentGateSHA, pl.CurrentGuardedSHA} {
+			if !hex64.MatchString(v) {
+				return Plan{}, errors.New("untrusted root helper pin")
+			}
 		}
 	}
 	if pl.ControllerCandidate != filepath.Join(p.Bin, "mcpshka-"+pl.Version+"."+pl.Controller[:12]+".candidate") ||
@@ -189,8 +192,8 @@ func strictObject(raw []byte, out *map[string]json.RawMessage) error {
 	return nil
 }
 
-// owner < 0 means any owner (still not world-writable).
-const anyOwner = -1
+// AnyOwner permits files from an unprivileged user if they are not world-writable.
+const AnyOwner = -1
 
 // Read is the Python read(): a regular, single-link, bounded file whose
 // identity did not change while it was read; with owner set, also owned by it
@@ -202,7 +205,7 @@ func Read(path string, owner int, limit int64) ([]byte, error) {
 	}
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	var a, c syscall.Stat_t
+	var a, c, named syscall.Stat_t
 	if err := syscall.Fstat(fd, &a); err != nil {
 		return nil, err
 	}
@@ -217,7 +220,15 @@ func Read(path string, owner int, limit int64) ([]byte, error) {
 	if err := syscall.Fstat(fd, &c); err != nil {
 		return nil, err
 	}
-	if int64(len(b)) != a.Size || a.Dev != c.Dev || a.Ino != c.Ino || a.Mtim != c.Mtim || a.Ctim != c.Ctim {
+	if err := syscall.Lstat(path, &named); err != nil {
+		return nil, Hold("changed input path")
+	}
+	same := func(a, b syscall.Stat_t) bool {
+		return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode &&
+			a.Uid == b.Uid && a.Nlink == b.Nlink && a.Size == b.Size &&
+			a.Mtim == b.Mtim && a.Ctim == b.Ctim
+	}
+	if int64(len(b)) != a.Size || !same(a, c) || !same(a, named) {
 		return nil, Hold("changed input")
 	}
 	return b, nil

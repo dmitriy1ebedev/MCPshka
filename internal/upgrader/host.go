@@ -61,6 +61,9 @@ func health(version string) error {
 			return nil, err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("health endpoint returned HTTP %d", resp.StatusCode)
+		}
 		return io.ReadAll(io.LimitReader(resp.Body, limit))
 	}
 	raw, err := get("http://127.0.0.1:8765/healthz", 2048)

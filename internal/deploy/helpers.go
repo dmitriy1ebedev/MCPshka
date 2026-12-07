@@ -107,6 +107,10 @@ func writeStatus(path string, status Status) error {
 }
 
 func writeStatusMode(path string, status Status, initial bool) error {
+	return writeStatusOwned(path, status, initial, -1)
+}
+
+func writeStatusOwned(path string, status Status, initial bool, gid int) error {
 	data, err := json.Marshal(status)
 	if err != nil {
 		return err
@@ -135,7 +139,15 @@ func writeStatusMode(path string, status Status, initial bool) error {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0600); err != nil {
+	mode := os.FileMode(0600)
+	if gid >= 0 {
+		if err := tmp.Chown(0, gid); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		mode = 0640
+	}
+	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return err
 	}

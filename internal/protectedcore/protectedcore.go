@@ -36,6 +36,8 @@ var components = []Component{
 			"/usr/local/bin/mcpshka.previous",
 			"/etc/systemd/system/mcpshka.service",
 			"/usr/local/libexec/mcpshka-self-deploy",
+			"/usr/local/libexec/mcpshka-self-deploy-guarded",
+			"/usr/local/libexec/mcpshka-coordinated-upgrade",
 			"/usr/local/libexec/mcpshka-release-probe.py",
 			"/usr/local/libexec/mcpshka-state-store.py",
 			"/usr/local/libexec/mcpshka-migrate-service-user",
@@ -45,7 +47,6 @@ var components = []Component{
 		SourcePrefixes: []string{
 			"internal/deploy/",
 			"packaging/native/install.sh",
-			"packaging/native/self-deploy.sh",
 			"packaging/native/release-probe.py",
 			"packaging/native/rollback.sh",
 			"packaging/native/state-store.py",
@@ -62,6 +63,7 @@ var components = []Component{
 		},
 		SourcePrefixes: []string{
 			"internal/rescue/",
+			"packaging/native/rescue.py",
 			"cmd/mcpshka-rescue/",
 		},
 	},
@@ -84,6 +86,8 @@ var components = []Component{
 			"internal/brokerintegration/",
 			"internal/releaseapply/",
 			"internal/releaseworker/",
+			"internal/releaseprep/",
+			"internal/transientunit/",
 			"internal/upgrader/",
 			"internal/hostevents/",
 			"internal/brokerdocker/",

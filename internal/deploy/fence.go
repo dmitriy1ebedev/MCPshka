@@ -126,22 +126,28 @@ func validateFence(raw []byte, id, receiptHash, gateHash, helperHash string, now
 	return nil
 }
 
+func validateFenceDir() error {
+	info, err := os.Lstat(deploymentFences)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	real, err := filepath.EvalSymlinks(deploymentFences)
+	if err != nil || real != deploymentFences || !info.IsDir() || !ok || st.Uid != 0 || info.Mode().Perm() != 0755 {
+		return errors.New("unsafe deployment fence directory: HOLD")
+	}
+	return nil
+}
+
 func observeStoredStatus(s Status, raw []byte, now time.Time) (Status, error) {
 	s, err := observeStatus(s, now)
 	if err != nil || terminal(s.State) {
 		return s, err
 	}
-	info, err := os.Lstat(deploymentFences)
-	if os.IsNotExist(err) {
+	if err := validateFenceDir(); os.IsNotExist(err) {
 		return s, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return s, err
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	real, err := filepath.EvalSymlinks(deploymentFences)
-	if err != nil || real != deploymentFences || !info.IsDir() || !ok || st.Uid != 0 || info.Mode().Perm() != 0755 {
-		return s, errors.New("unsafe deployment fence directory: HOLD")
 	}
 	fence, err := rootEvidence(filepath.Join(deploymentFences, s.DeploymentID+".json"), 8192)
 	if os.IsNotExist(err) {

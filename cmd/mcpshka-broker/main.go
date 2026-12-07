@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/deploy"
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/homeguard"
@@ -18,7 +19,6 @@ import (
 	"mcpshka/internal/storagefabric"
 	"mcpshka/internal/unitbus"
 	"mcpshka/internal/upgrader"
-	native "mcpshka/packaging/native"
 	"net"
 	"os"
 	"os/signal"
@@ -32,7 +32,6 @@ import (
 )
 
 func main() {
-	rootbroker.ReleaseGate = native.ReleaseGate
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -148,6 +147,13 @@ func main() {
 		json.NewEncoder(os.Stdout).Encode(report)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "release retention:", err)
+			os.Exit(1)
+		}
+	case "coordinated-deploy-worker":
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := deploy.RunWorker(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "coordinated deploy:", err)
 			os.Exit(1)
 		}
 	case "coordinated-upgrade":

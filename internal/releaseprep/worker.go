@@ -56,12 +56,12 @@ type identity struct {
 	TotalBytes   int64  `json:"total_bytes"`
 }
 type environment struct {
-	repo, controller, broker, guarded, gate string
-	owner                                   uint32
+	repo, controller, broker string
+	owner                    uint32
 }
 
 func production() environment {
-	return environment{"/root/repos/mcpshka", Command, "/usr/local/libexec/mcpshka-broker", "/usr/local/libexec/mcpshka-self-deploy-guarded", "/usr/local/libexec/mcpshka-self-deploy", 0}
+	return environment{"/root/repos/mcpshka", Command, "/usr/local/libexec/mcpshka-broker", 0}
 }
 func sum(raw []byte) string { s := sha256.Sum256(raw); return hex.EncodeToString(s[:]) }
 func digest(s string, n int) bool {
@@ -167,6 +167,8 @@ func strict(raw []byte, out any) error {
 		if _, e := exactFields(raw, "schema source_digest file_count total_bytes", ""); e != nil {
 			return e
 		}
+	case *Plan, *receipt:
+		// These contracts validate versioned field sets after decoding.
 	default:
 		return invalid("unsupported JSON validation target")
 	}
@@ -299,23 +301,21 @@ func stage(image, broker []byte, id identity, r request, env environment, receip
 		return nil, errors.New("release artifact disk reserve insufficient")
 	}
 	c := r.Receipt
-	hashes := map[string]string{}
-	for name, path := range map[string]string{"current_sha256": env.controller, "helper_sha256": env.guarded, "current_broker_sha256": env.broker, "current_gate_sha256": env.gate} {
-		if broker == nil && name == "current_broker_sha256" {
-			continue
-		}
-		v, e := hashRegular(path, 128<<20, env.owner)
-		if e != nil {
-			return nil, e
-		}
-		hashes[name] = v
+	if len(broker) == 0 {
+		return nil, invalid("a paired release requires a broker image")
 	}
-	plan := map[string]any{"schema": "mcpshka.release-plan/v1", "version": r.Version, "current_version": r.CurrentVersion, "source_digest": r.SourceDigest, "source_tree": c.Tree, "ci_run": c.RunID, "candidate_sha256": c.BinarySHA, "current_sha256": hashes["current_sha256"], "helper_sha256": hashes["helper_sha256"], "ci_receipt_sha256": sum(receiptRaw)}
-	if broker != nil {
-		plan["schema"] = "mcpshka.release-plan/v2"
-		plan["broker_sha256"] = c.BrokerSHA
-		plan["current_broker_sha256"] = hashes["current_broker_sha256"]
+	controllerSHA, e := hashRegular(env.controller, 128<<20, env.owner)
+	if e != nil {
+		return nil, e
 	}
+	brokerSHA, e := hashRegular(env.broker, 128<<20, env.owner)
+	if e != nil {
+		return nil, e
+	}
+	plan := Plan{Schema: PlanSchema, Version: r.Version, CurrentVersion: r.CurrentVersion,
+		SourceDigest: r.SourceDigest, Tree: c.Tree, CIRun: c.RunID,
+		Controller: c.BinarySHA, CurrentController: controllerSHA,
+		Broker: c.BrokerSHA, CurrentBroker: brokerSHA, ReceiptSHA: sum(receiptRaw)}
 	planRaw := canonical(plan)
 	binRoot := filepath.Join(env.repo, "bin")
 	real, e := filepath.EvalSymlinks(binRoot)
@@ -340,26 +340,9 @@ func stage(image, broker []byte, id identity, r request, env environment, receip
 	if e = write(candidate+".release-plan.json", planRaw, 0600); e != nil {
 		return nil, e
 	}
-	if broker != nil {
-		brokerPath := filepath.Join(env.repo, "bin", "mcpshka-broker-"+r.Version+"."+c.BrokerSHA[:12]+".candidate")
-		if e = write(brokerPath, broker, 0700); e != nil {
-			return nil, e
-		}
-		helpers := map[string]string{}
-		for name, file := range map[string]string{"helper_sha256": "coordinated-upgrade.py", "gate_sha256": "release-gate.py", "guarded_helper_sha256": "self-deploy.sh"} {
-			v, e := hashRegular(filepath.Join(env.repo, "packaging", "native", file), 65536, uint32(os.Geteuid()))
-			if e != nil {
-				return nil, e
-			}
-			helpers[name] = v
-		}
-		paired := map[string]any{"schema": "mcpshka.coordinated-upgrade/v1", "operation_id": sum([]byte(c.SourceSHA + c.ArchiveSHA))[:32], "version": r.Version, "current_version": r.CurrentVersion, "ci_run": c.RunID, "source_tree": c.Tree, "controller_sha256": c.BinarySHA, "broker_sha256": c.BrokerSHA, "current_controller_sha256": hashes["current_sha256"], "current_broker_sha256": hashes["current_broker_sha256"], "current_gate_sha256": hashes["current_gate_sha256"], "current_guarded_sha256": hashes["helper_sha256"], "controller_candidate": candidate, "broker_candidate": brokerPath}
-		for k, v := range helpers {
-			paired[k] = v
-		}
-		if e = write(filepath.Join(env.repo, "bin", "mcpshka-coordinated-release-"+r.Version+".json"), canonical(paired), 0600); e != nil {
-			return nil, e
-		}
+	brokerPath := filepath.Join(env.repo, "bin", "mcpshka-broker-"+r.Version+"."+c.BrokerSHA[:12]+".candidate")
+	if e = write(brokerPath, broker, 0700); e != nil {
+		return nil, e
 	}
 	directory, e := staging.Open(".")
 	if e != nil {

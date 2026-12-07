@@ -8,9 +8,9 @@ func TestSystemdRunValidation(t *testing.T) {
 		{
 			"--unit=mcpshka-deploy-" + id,
 			"--collect", "--no-block", "--property=Type=oneshot",
-			"--property=TimeoutStartSec=120s", "--property=UMask=0077",
-			"/usr/local/libexec/mcpshka-self-deploy",
-			"deploy", id,
+			"--property=TimeoutStartSec=infinity", "--property=UMask=0077",
+			"/usr/local/libexec/mcpshka-broker",
+			"coordinated-deploy-worker", id,
 			"/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate",
 			"0.1.a.49", "0.1.a.48",
 			"/var/lib/mcpshka/deploys/" + id + ".json",
@@ -38,10 +38,10 @@ func TestSystemdRunValidation(t *testing.T) {
 
 	bad := [][]string{
 		{"--unit=x", "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=90s", "--property=UMask=0077", "/bin/sh"},
-		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/self-deploy.sh", "deploy", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=infinity", "--property=UMask=0077", "/bin/sh", "coordinated-deploy-worker", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
 		{"--unit=mcpshka-broker-install-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=90s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/install-broker.sh", "extra"},
-		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-self-deploy", "deploy", id, "/tmp/evil", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
-		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-self-deploy", "deploy", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/tmp/status.json"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=infinity", "--property=UMask=0077", "/usr/local/libexec/mcpshka-broker", "coordinated-deploy-worker", id, "/tmp/evil", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=infinity", "--property=UMask=0077", "/usr/local/libexec/mcpshka-broker", "coordinated-deploy-worker", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/tmp/status.json"},
 		{"--unit=mcpshka-user-migrate-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/migrate-service-user.sh", "apply", id},
 		{"--unit=mcpshka-user-migrate-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-migrate-service-user", "apply", "deadbeef"},
 		{"--unit=mcpshka-user-migrate-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-migrate-service-user", "rollback", id},

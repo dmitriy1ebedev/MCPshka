@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"mcpshka/internal/policy"
+	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/statestore"
 )
 
@@ -25,7 +27,13 @@ func writeVersionBinary(t *testing.T, path, version string) {
 
 func testService(t *testing.T, run commandRunner) (*Service, string, string, string) {
 	t.Helper()
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
 	repo := filepath.Join(base, "mcpshka")
 	binDir := filepath.Join(repo, "bin")
 	helperDir := filepath.Join(repo, "packaging", "native")
@@ -33,10 +41,6 @@ func testService(t *testing.T, run commandRunner) (*Service, string, string, str
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(helperDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	helper := filepath.Join(helperDir, "self-deploy.sh")
-	if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	current := filepath.Join(base, "current-mcpshka")
@@ -52,7 +56,26 @@ func testService(t *testing.T, run commandRunner) (*Service, string, string, str
 	return newService(p, state, repo, current, "/usr/bin/systemd-run", run), repo, candidate, state
 }
 
-func TestStartSchedulesPinnedSelfDeploy(t *testing.T) {
+func writeDeployEvidence(t *testing.T, candidate, version string) {
+	t.Helper()
+	hash := strings.Repeat("a", 64)
+	plan, err := json.Marshal(releaseprep.Plan{
+		Schema: releaseprep.PlanSchema, Version: version, CurrentVersion: "0.1.24",
+		Tree: hash[:40], SourceDigest: hash, Controller: hash, Broker: hash,
+		CurrentController: hash, CurrentBroker: hash, ReceiptSHA: hash,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(candidate+".release-plan.json", plan, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(candidate+".ci-receipt.json", []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartSchedulesPinnedGoInstaller(t *testing.T) {
 	var gotName string
 	var gotArgs []string
 	s, repo, candidate, _ := testService(t, func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -61,11 +84,12 @@ func TestStartSchedulesPinnedSelfDeploy(t *testing.T) {
 		return []byte("ok"), nil
 	})
 
-	out, err := s.Start(context.Background(), repo, candidate, "0.1.a.25")
+	writeDeployEvidence(t, candidate, "0.1.25")
+	out, err := s.Start(context.Background(), repo, candidate, "0.1.25")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != "accepted" || out.CurrentVersion != "0.1.a.24" || out.TargetVersion != "0.1.a.25" {
+	if out.State != "accepted" || out.CurrentVersion != "0.1.24" || out.TargetVersion != "0.1.25" {
 		t.Fatalf("unexpected result: %+v", out)
 	}
 	if gotName != "/usr/bin/systemd-run" {
@@ -73,9 +97,9 @@ func TestStartSchedulesPinnedSelfDeploy(t *testing.T) {
 	}
 	joined := strings.Join(gotArgs, "\n")
 	for _, want := range []string{
-		"--collect", "--no-block", "--property=Type=oneshot",
-		filepath.Join(repo, "packaging", "native", "self-deploy.sh"),
-		candidate, "0.1.a.25", "0.1.a.24", out.StatusPath,
+		"--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=infinity",
+		"/usr/local/libexec/mcpshka-broker", "coordinated-deploy-worker",
+		candidate, "0.1.25", "0.1.24", out.StatusPath,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("systemd-run args missing %q: %q", want, gotArgs)
@@ -85,7 +109,7 @@ func TestStartSchedulesPinnedSelfDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.State != "accepted" || status.TargetVersion != "0.1.a.25" || status.CurrentVersion != "0.1.a.24" {
+	if status.State != "accepted" || status.TargetVersion != "0.1.25" || status.CurrentVersion != "0.1.24" {
 		t.Fatalf("unexpected status: %+v", status)
 	}
 }
@@ -93,7 +117,11 @@ func TestStartSchedulesPinnedSelfDeploy(t *testing.T) {
 func TestStartRejectsUnsafeCandidateAndVersionMismatch(t *testing.T) {
 	s, repo, candidate, _ := testService(t, nil)
 
-	if _, err := s.Start(context.Background(), repo, candidate, "0.1.a.26"); err == nil {
+	if _, err := s.Start(context.Background(), repo, candidate, "0.1.25"); err == nil {
+		t.Fatal("accepted candidate without a paired plan")
+	}
+	writeDeployEvidence(t, candidate, "0.1.25")
+	if _, err := s.Start(context.Background(), repo, candidate, "0.1.26"); err == nil {
 		t.Fatal("accepted version mismatch")
 	}
 
@@ -102,8 +130,8 @@ func TestStartRejectsUnsafeCandidateAndVersionMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	nested := filepath.Join(nestedDir, "mcpshka-0.1.a.25.candidate")
-	writeVersionBinary(t, nested, "0.1.a.25")
-	if _, err := s.Start(context.Background(), repo, nested, "0.1.a.25"); err == nil {
+	writeVersionBinary(t, nested, "0.1.25")
+	if _, err := s.Start(context.Background(), repo, nested, "0.1.25"); err == nil {
 		t.Fatal("accepted nested candidate")
 	}
 
@@ -111,7 +139,7 @@ func TestStartRejectsUnsafeCandidateAndVersionMismatch(t *testing.T) {
 	if err := os.MkdirAll(other, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Start(context.Background(), other, candidate, "0.1.a.25"); err == nil {
+	if _, err := s.Start(context.Background(), other, candidate, "0.1.25"); err == nil {
 		t.Fatal("accepted unpinned project")
 	}
 }
@@ -120,7 +148,8 @@ func TestStartLostLaunchReplyPreservesUnknownStatus(t *testing.T) {
 	s, repo, candidate, stateDir := testService(t, func(context.Context, string, ...string) ([]byte, error) {
 		return []byte("denied"), errors.New("runner failed")
 	})
-	_, err := s.Start(context.Background(), repo, candidate, "0.1.a.25")
+	writeDeployEvidence(t, candidate, "0.1.25")
+	_, err := s.Start(context.Background(), repo, candidate, "0.1.25")
 	if err == nil || !strings.Contains(err.Error(), "runner failed") {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -158,7 +187,8 @@ func TestStartLostReplyCannotOverwriteHelperSuccess(t *testing.T) {
 		}
 		return nil, context.DeadlineExceeded
 	})
-	_, err := s.Start(context.Background(), repo, candidate, "0.1.a.25")
+	writeDeployEvidence(t, candidate, "0.1.25")
+	_, err := s.Start(context.Background(), repo, candidate, "0.1.25")
 	if err == nil {
 		t.Fatal("lost reply reported success")
 	}
@@ -427,20 +457,6 @@ func TestCleanupVerifiedNoopIsIdempotent(t *testing.T) {
 	}
 }
 
-// The new release numbering must deploy over a legacy alpha version without
-// renaming or interpreting the previous binary's identity.
-func TestStartAcceptsStageTierReleaseVersion(t *testing.T) {
-	s, repo, candidate, _ := testService(t, nil)
-	writeVersionBinary(t, candidate, "0.1.55")
-	out, err := s.Start(context.Background(), repo, candidate, "0.1.55")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.CurrentVersion != "0.1.a.24" || out.TargetVersion != "0.1.55" {
-		t.Fatalf("unexpected identities: current=%q target=%q", out.CurrentVersion, out.TargetVersion)
-	}
-}
-
 func TestCandidateSnapshotRejectsFIFO(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fifo")
 	if err := syscall.Mkfifo(path, 0600); err != nil {
@@ -553,6 +569,7 @@ func TestStartReservedUsesDurableIdentityAndNeverOverwritesReceipt(t *testing.T)
 				}
 				return nil, nil
 			})
+			writeDeployEvidence(t, candidate, "0.1.25")
 			if sqlite {
 				if err := os.MkdirAll(filepath.Dir(stateDir), 0700); err != nil {
 					t.Fatal(err)
@@ -564,7 +581,7 @@ func TestStartReservedUsesDurableIdentityAndNeverOverwritesReceipt(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			out, err := s.StartReserved(context.Background(), repo, candidate, "0.1.a.25", id)
+			out, err := s.StartReserved(context.Background(), repo, candidate, "0.1.25", id)
 			if err != nil || out.DeploymentID != id || calls != 1 {
 				t.Fatalf("reserved start=%+v calls=%d err=%v", out, calls, err)
 			}
@@ -572,7 +589,7 @@ func TestStartReservedUsesDurableIdentityAndNeverOverwritesReceipt(t *testing.T)
 			if err := writeStatus(out.StatusPath, terminal); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.StartReserved(context.Background(), repo, candidate, "0.1.a.25", id); err == nil {
+			if _, err := s.StartReserved(context.Background(), repo, candidate, "0.1.25", id); err == nil {
 				t.Fatal("existing identity was launched again")
 			}
 			after, err := s.Status(id)

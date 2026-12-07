@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"mcpshka/internal/upgrader"
 	"mcpshka/internal/versionbump"
 )
 
@@ -23,8 +24,8 @@ func CardRollbackTarget(version string) (string, error) {
 }
 
 // StartCardRollback is called only by the authenticated root broker. The
-// installed helper validates the plan, installed pins and predecessor under
-// the deployment lock before restoring the pair.
+// installed broker validates the plan, installed pins and predecessor under
+// the deployment and automation locks before restoring the pair.
 func StartCardRollback(ctx context.Context, version string) ([]byte, error) {
 	previous, err := CardRollbackTarget(version)
 	if err != nil {
@@ -32,7 +33,7 @@ func StartCardRollback(ctx context.Context, version string) ([]byte, error) {
 	}
 	unit := "mcpshka-release-rollback-" + strings.ReplaceAll(version, ".", "-")
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
-		"/usr/bin/python3", "-I", "-S", "/usr/local/libexec/mcpshka-coordinated-upgrade", "--rollback", "--version", version, "--expected-previous-version", previous)
+		upgrader.Host.Broker, "coordinated-upgrade", "--rollback", "--version", version, "--expected-previous", previous)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("start release rollback: %w: %s", err, out)
 	}

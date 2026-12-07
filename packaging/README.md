@@ -44,19 +44,18 @@ Jobs also have application-level output, concurrency and wall-clock bounds.
 
 The service still runs as root in this alpha because the existing repositories are under /root/repos. Do not expose the listener directly to the public Internet. Moving execution to a dedicated mcpshka user with a narrow privileged broker remains a roadmap requirement before a public relay is considered production-safe.
 
-## Guarded self-deploy
+## Guarded release installation
 
-The `project_deploy` MCP tool can update MCPshka without Termius or a remote-desktop control plane. It accepts only a validated `mcpshka-*.candidate` directly under this repository's `bin/` directory and requires an idempotency key.
-
-A detached transient systemd helper waits for the MCP response to return, preserves the current production binary as rollback, atomically swaps the candidate, restarts only `mcpshka.service`, and checks the service, tunnel, local health endpoints, DNS and outbound HTTPS. Failed verification automatically restores the prior binary. Deployment state is written under `/var/lib/mcpshka/deploys` and is available through `project_deploy_status`.
-
-Generic `systemd-run` remains a privileged command in the normal execution policy; the self-deploy route is intentionally narrow.
+`release_apply` and `project_deploy` use the broker's Go upgrader. The
+detached installer verifies the pinned controller and broker images, checks
+health after restart and restores both previous images if verification fails.
+See [Release promotion](../docs/RELEASE_PROMOTION.md) for admission and status.
 
 ## Rollback
 
-    packaging/native/rollback.sh
-
-Rollback verifies the previous binary, swaps it atomically, restarts the service and restores the former current binary if the rollback target fails to start.
+Run `packaging/native/rollback.sh VERSION` from an independent root console,
+using the version that was installed by the paired upgrade. For 0.27.2
+bootstrap and rollback to 0.27.1, see the [release notes](../docs/releases/RELEASE_0.27.2.md).
 
 ## Uninstall
 

@@ -343,7 +343,7 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 	if err != nil {
 		return LocalProgress{}, err
 	}
-	return LocalProgress{Stage: "STAGED", Detail: "candidate, broker, plan, receipt and coordinated manifest staged", Prepared: prepared, NextAction: "release_apply, or project_deploy with the staged candidate"}, nil
+	return LocalProgress{Stage: "STAGED", Detail: "candidates, plan and receipt staged", Prepared: prepared, NextAction: "release_apply, or project_deploy with the staged candidate"}, nil
 }
 
 // localStepBudget keeps one release_local call inside a chat client's

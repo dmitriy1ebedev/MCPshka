@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -54,7 +55,7 @@ func (f *fakeHost) sys() Sys {
 			return nil
 		},
 		Verify: func() ([]byte, int, error) {
-			return []byte(`{"ok":true,"installed_version":"0.27.0","rollback_version":"0.26.0","checks":[{"name":"a","ok":true}]}`), 0, nil
+			return []byte(`{"ok":true,"installed_version":"0.27.2","rollback_version":"0.27.1","checks":[{"name":"a","ok":true}]}`), 0, nil
 		},
 		BrokerImage: func() ([]byte, error) { return os.ReadFile(f.p.Broker) },
 		Euid:        os.Geteuid,
@@ -64,16 +65,22 @@ func (f *fakeHost) sys() Sys {
 
 func setup(t *testing.T) (Upgrader, *fakeHost, Plan) {
 	t.Helper()
-	d := t.TempDir()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := Paths{
 		Bin: filepath.Join(d, "bin"), Root: filepath.Join(d, "root"), Lock: filepath.Join(d, "deploy.lock"),
 		Controller: filepath.Join(d, "usr/mcpshka"), Broker: filepath.Join(d, "libexec/broker"),
-		Helper: filepath.Join(d, "libexec/helper"), Gate: filepath.Join(d, "libexec/gate"), Guarded: filepath.Join(d, "libexec/guarded"),
-		GateSource: filepath.Join(d, "src/gate.py"), GuardedSource: filepath.Join(d, "src/guarded.sh"),
+		Gate: filepath.Join(d, "libexec/gate"), Guarded: filepath.Join(d, "libexec/guarded"),
+
 		BrokerResources: filepath.Join(d, "systemd/broker.d/90.conf"), TunnelDropIn: filepath.Join(d, "systemd/tunnel.d/50.conf"),
 		HeavyDir: filepath.Join(d, "heavy"),
 	}
-	for _, dir := range []string{p.Bin, filepath.Dir(p.Controller), filepath.Dir(p.Broker), filepath.Dir(p.GateSource), filepath.Join(d, "systemd")} {
+	for _, dir := range []string{p.Bin, filepath.Dir(p.Controller), filepath.Dir(p.Broker), filepath.Join(d, "systemd")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -87,29 +94,26 @@ func setup(t *testing.T) (Upgrader, *fakeHost, Plan) {
 		}
 		return SHA([]byte(body))
 	}
-	pl := Plan{Schema: PlanSchema, OperationID: strings.Repeat("a", 32), Version: "0.27.0", CurrentVersion: "0.26.0", CIRun: 7, SourceTree: strings.Repeat("b", 40)}
+	pl := Plan{Schema: NativePlanSchema, OperationID: strings.Repeat("a", 32), Version: "0.27.2", CurrentVersion: "0.27.1", CIRun: 7, SourceTree: strings.Repeat("b", 40)}
 	pl.CurrentController = put(p.Controller, "old controller")
 	pl.CurrentBroker = put(p.Broker, "old broker")
-	pl.CurrentGateSHA = put(p.Gate, "old gate")
-	pl.CurrentGuardedSHA = put(p.Guarded, "old guarded")
-	pl.GateSHA = put(p.GateSource, "new gate")
-	pl.GuardedSHA = put(p.GuardedSource, "new guarded")
-	helperSrc := filepath.Join(d, "src/helper.py")
-	pl.HelperSHA = put(helperSrc, "helper")
+	put(p.Gate, "old gate")
+	put(p.Guarded, "old guarded")
+	put(p.RollbackReference(), "prior rollback")
 	pl.Controller, pl.Broker = SHA([]byte("new controller")), SHA([]byte("new broker"))
-	pl.ControllerCandidate = filepath.Join(p.Bin, "mcpshka-0.27.0."+pl.Controller[:12]+".candidate")
-	pl.BrokerCandidate = filepath.Join(p.Bin, "mcpshka-broker-0.27.0."+pl.Broker[:12]+".candidate")
+	pl.ControllerCandidate = filepath.Join(p.Bin, "mcpshka-0.27.2."+pl.Controller[:12]+".candidate")
+	pl.BrokerCandidate = filepath.Join(p.Bin, "mcpshka-broker-0.27.2."+pl.Broker[:12]+".candidate")
 	put(pl.ControllerCandidate, "new controller")
 	put(pl.BrokerCandidate, "new broker")
 	raw, _ := json.Marshal(pl)
-	if err := os.WriteFile(p.PlanFile("0.27.0"), raw, 0o644); err != nil {
+	if err := os.WriteFile(p.PlanFile("0.27.2"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f := &fakeHost{t: t, p: p, active: map[string]bool{}}
 	for _, s := range Services {
 		f.active[s] = true
 	}
-	return Upgrader{P: p, S: f.sys(), Version: "0.27.0", HelperSource: helperSrc, Owner: os.Geteuid(),
+	return Upgrader{P: p, S: f.sys(), Version: "0.27.2", Owner: os.Geteuid(),
 		Queue: func(dir string) error { return os.MkdirAll(dir, 0o700) }}, f, pl
 }
 
@@ -122,7 +126,7 @@ func content(t *testing.T, path string) string {
 }
 
 func TestCheckThenApplySucceeds(t *testing.T) {
-	u, f, pl := setup(t)
+	u, f, _ := setup(t)
 	f.coupled = true
 	res, err := u.Run(true)
 	if err != nil || res["state"] != "READY" {
@@ -135,8 +139,8 @@ func TestCheckThenApplySucceeds(t *testing.T) {
 	if err != nil || res["state"] != "SUCCEEDED" {
 		t.Fatalf("apply: %v %v", res, err)
 	}
-	for path, want := range map[string]string{u.P.Controller: "new controller", u.P.Broker: "new broker", u.P.Gate: "new gate",
-		u.P.Guarded: "new guarded", u.P.RollbackReference(): "old controller", u.P.Helper: "helper"} {
+	for path, want := range map[string]string{u.P.Controller: "new controller", u.P.Broker: "new broker", u.P.Gate: "old gate",
+		u.P.Guarded: "old guarded", u.P.RollbackReference(): "old controller"} {
 		if got := content(t, path); got != want {
 			t.Fatalf("%s = %q, want %q", path, got, want)
 		}
@@ -152,7 +156,9 @@ func TestCheckThenApplySucceeds(t *testing.T) {
 	if err != nil || back["state"] != "ROLLED_BACK" || content(t, u.P.Controller) != "old controller" || content(t, u.P.Broker) != "old broker" {
 		t.Fatalf("explicit rollback: %v %v", back, err)
 	}
-	_ = pl
+	if content(t, u.P.RollbackReference()) != "prior rollback" {
+		t.Fatal("prior rollback image lost")
+	}
 }
 
 func TestUnhealthyReleaseRollsBack(t *testing.T) {
@@ -199,7 +205,7 @@ func TestChangedCandidateHolds(t *testing.T) {
 func TestParsePlanRefusesDuplicatesAndExtras(t *testing.T) {
 	u, _, pl := setup(t)
 	raw, _ := json.Marshal(pl)
-	dup := append([]byte(`{"version":"0.27.0",`), raw[1:]...)
+	dup := append([]byte(`{"version":"0.27.2",`), raw[1:]...)
 	if _, err := u.P.ParsePlan(dup); err == nil {
 		t.Fatal("duplicate accepted")
 	}
@@ -209,5 +215,71 @@ func TestParsePlanRefusesDuplicatesAndExtras(t *testing.T) {
 	}
 	if _, err := u.P.ParsePlan(raw); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckHonorsBothLocks(t *testing.T) {
+	u, _, _ := setup(t)
+	for _, path := range []string{u.P.Lock, filepath.Join(u.P.Root, "ha-automations.lock")} {
+		fd, err := lockFile(path, u.Owner, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = u.Run(true)
+		syscall.Close(fd)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Fatalf("held lock %s did not block check: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestCheckRejectsChangedPlanDigest(t *testing.T) {
+	u, _, _ := setup(t)
+	u.PlanSHA = strings.Repeat("0", 64)
+	if _, err := u.Run(true); err == nil || !strings.Contains(err.Error(), "manifest digest") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRollbackReadsLegacyPlanAndAudit(t *testing.T) {
+	u, _, pl := setup(t)
+	if _, err := u.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.VerifyCompleted(pl.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	pl.Schema = PlanSchema
+	pl.HelperSHA = SHA([]byte("historical coordinator"))
+	work := filepath.Join(u.P.Audit(), pl.OperationID)
+	for name, pair := range map[string]struct {
+		path                string
+		previous, installed *string
+	}{
+		"gate":    {u.P.Gate, &pl.CurrentGateSHA, &pl.GateSHA},
+		"guarded": {u.P.Guarded, &pl.CurrentGuardedSHA, &pl.GuardedSHA},
+	} {
+		previous := content(t, pair.path)
+		*pair.previous = SHA([]byte(previous))
+		if err := create(filepath.Join(work, name+".previous"), []byte(previous)); err != nil {
+			t.Fatal(err)
+		}
+		current := []byte("updated " + name)
+		*pair.installed = SHA(current)
+		if err := replace(pair.path, current, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := json.Marshal(pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replace(u.P.PlanFile(pl.Version), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := u.Rollback("0.27.1")
+	if err != nil || result["state"] != "ROLLED_BACK" || content(t, u.P.Gate) != "old gate" ||
+		content(t, u.P.Guarded) != "old guarded" || u.VerifyCompleted(pl.OperationID) == nil {
+		t.Fatalf("historical rollback: %v %v", result, err)
 	}
 }

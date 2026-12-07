@@ -20,7 +20,7 @@ func RegisterDeploy(add func(tooldef.Def), deploys *deploy.Service, store *idemp
 
 	add(tooldef.New(&mcp.Tool{
 		Name:        "project_deploy",
-		Description: "Schedule a guarded MCPshka self-deployment from an authenticated operator chat workflow. Signed admission requires the SHA-named candidate plus .release-plan.json and .ci-receipt.json companions prepared after independent CI verification; see docs/RELEASE_PROMOTION.md. The detached fixed root helper preserves rollback, verifies exact hashes and health/tunnel/DNS/HTTPS, and rolls back on failure. idempotency_key is required.",
+		Description: "Schedule a guarded MCPshka self-deployment from an authenticated operator chat workflow. Admission requires the SHA-named candidate plus .release-plan.json and .ci-receipt.json companions prepared from verified CI or sealed local evidence. The detached Go broker checks provenance, hashes and health/tunnel/DNS/HTTPS, and rolls back both binaries on failure. See docs/RELEASE_PROMOTION.md. idempotency_key is required.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in toolcontract.ProjectDeployInput) (*mcp.CallToolResult, deploy.Result, error) {
 		if strings.TrimSpace(in.IdempotencyKey) == "" {

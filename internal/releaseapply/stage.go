@@ -8,90 +8,96 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
+
+	"mcpshka/internal/upgrader"
 )
 
 const releaseApplyBin = "/root/repos/mcpshka/bin"
-const releaseApplyUpgrade = "/root"
-
-func StagedHelper(version string) string {
-	return filepath.Join(releaseApplyUpgrade, "mcpshka-upgrade-"+version, "coordinated-upgrade.py")
-}
 
 func HexSHA(raw []byte) string {
 	s := sha256.Sum256(raw)
 	return hex.EncodeToString(s[:])
 }
 
-// Stage writes candidates, helper and plan exactly as
-// /root/mcpshka-run/bootstrap-stage.py does, all root-owned.
-func Stage(version, current, tree string, images, files map[string][]byte) (map[string]any, error) {
+// Stage writes the root-owned candidates and the exact plan digest for the installer.
+func Stage(version, current, tree string, images map[string][]byte) (upgrader.Plan, string, error) {
+	p := upgrader.Host
+	if !upgrader.VersionRE.MatchString(version) || !upgrader.VersionRE.MatchString(current) ||
+		len(images["controller"]) == 0 || len(images["broker"]) == 0 {
+		return upgrader.Plan{}, "", upgrader.Hold("invalid paired release staging request")
+	}
+	space := 512<<20 + int64(len(images["controller"])+len(images["broker"]))
+	for _, dir := range []string{p.Root, p.Bin} {
+		if err := upgrader.CheckReserve(dir, space); err != nil {
+			return upgrader.Plan{}, "", err
+		}
+	}
 	paths := map[string]string{}
 	for kind, prefix := range map[string]string{"controller": "mcpshka-", "broker": "mcpshka-broker-"} {
 		digest := HexSHA(images[kind])
 		dst := filepath.Join(releaseApplyBin, prefix+version+"."+digest[:12]+".candidate")
-		if existing, err := os.ReadFile(dst); err != nil || HexSHA(existing) != digest {
+		if existing, err := upgrader.Read(dst, 0, 128<<20); err != nil || HexSHA(existing) != digest {
 			if err := WriteRootFile(dst, images[kind], 0o700); err != nil {
-				return nil, err
+				return upgrader.Plan{}, "", err
 			}
 		}
 		paths[kind] = dst
 	}
-	helper := StagedHelper(version)
-	if err := os.MkdirAll(filepath.Dir(helper), 0o700); err != nil {
-		return nil, err
-	}
-	if err := WriteRootFile(helper, files["coordinated-upgrade.py"], 0o600); err != nil {
-		return nil, err
-	}
-	installed := func(p string) string {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return ""
-		}
-		return HexSHA(raw)
-	}
-	planPath := filepath.Join(releaseApplyBin, "mcpshka-coordinated-release-"+version+".json")
+	planPath := p.PlanFile(version)
 	op := make([]byte, 16)
 	if _, err := rand.Read(op); err != nil {
-		return nil, err
+		return upgrader.Plan{}, "", err
 	}
 	operation := hex.EncodeToString(op)
-	if raw, err := os.ReadFile(planPath); err == nil {
-		var old map[string]any
-		if json.Unmarshal(raw, &old) == nil {
-			if id, ok := old["operation_id"].(string); ok {
-				if decoded, err := hex.DecodeString(id); err == nil && len(decoded) == 16 && hex.EncodeToString(decoded) == id {
-					operation = id
-				}
-			}
+	pl := upgrader.Plan{
+		Schema: upgrader.NativePlanSchema, OperationID: operation, Version: version,
+		CurrentVersion: current, SourceTree: tree,
+		Controller: HexSHA(images["controller"]), Broker: HexSHA(images["broker"]),
+		ControllerCandidate: paths["controller"], BrokerCandidate: paths["broker"],
+	}
+	for name, pin := range map[string]*string{p.Controller: &pl.CurrentController, p.Broker: &pl.CurrentBroker} {
+		raw, err := upgrader.Read(name, 0, 128<<20)
+		if err != nil {
+			return upgrader.Plan{}, "", err
 		}
+		*pin = HexSHA(raw)
 	}
-	plan := map[string]any{
-		"schema": "mcpshka.coordinated-upgrade/v1", "operation_id": operation,
-		"version": version, "current_version": current, "ci_run": 0, "source_tree": tree,
-		"controller_sha256": HexSHA(images["controller"]), "broker_sha256": HexSHA(images["broker"]),
-		"current_controller_sha256": installed("/usr/local/bin/mcpshka"),
-		"current_broker_sha256":     installed("/usr/local/libexec/mcpshka-broker"),
-		"controller_candidate":      paths["controller"], "broker_candidate": paths["broker"],
-		"helper_sha256":          HexSHA(files["coordinated-upgrade.py"]),
-		"gate_sha256":            HexSHA(files["release-gate.py"]),
-		"guarded_helper_sha256":  HexSHA(files["self-deploy.sh"]),
-		"current_gate_sha256":    installed("/usr/local/libexec/mcpshka-self-deploy"),
-		"current_guarded_sha256": installed("/usr/local/libexec/mcpshka-self-deploy-guarded"),
+	if raw, err := upgrader.Read(planPath, 0, 16384); err == nil {
+		previous, err := p.ParsePlan(raw)
+		if err != nil {
+			return upgrader.Plan{}, "", err
+		}
+		if previous.Schema != upgrader.NativePlanSchema {
+			return upgrader.Plan{}, "", upgrader.Hold("existing legacy plan is reserved for its rollback")
+		}
+		pl.OperationID = previous.OperationID
+		if previous != pl {
+			return upgrader.Plan{}, "", upgrader.Hold("existing native plan differs")
+		}
+		return pl, HexSHA(raw), nil
+	} else if !os.IsNotExist(err) {
+		return upgrader.Plan{}, "", err
 	}
-	raw, err := json.Marshal(plan)
+	raw, err := json.Marshal(pl)
 	if err != nil {
-		return nil, err
+		return upgrader.Plan{}, "", err
 	}
-	if err := WriteRootFile(planPath, raw, 0o600); err != nil {
-		return nil, err
+	if _, err := p.ParsePlan(raw); err != nil {
+		return upgrader.Plan{}, "", err
 	}
-	// Only the staged and the running release stay; older images go.
-	PruneCandidates(releaseApplyBin, version, current)
-	return plan, nil
+	if err := writeRootFile(planPath, raw, 0o600, unix.RENAME_NOREPLACE); err != nil {
+		return upgrader.Plan{}, "", err
+	}
+	return pl, HexSHA(raw), nil
 }
 
 func WriteRootFile(path string, data []byte, mode os.FileMode) error {
+	return writeRootFile(path, data, mode, 0)
+}
+
+func writeRootFile(path string, data []byte, mode os.FileMode, flags uint) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".release-apply-*")
 	if err != nil {
 		return err
@@ -101,5 +107,13 @@ func WriteRootFile(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return fmt.Errorf("write %s", filepath.Base(path))
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := unix.Renameat2(unix.AT_FDCWD, tmp.Name(), unix.AT_FDCWD, path, flags); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }

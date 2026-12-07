@@ -1,23 +1,13 @@
 # Хранилище H96 и очередь тяжёлых задач
 
-После подтверждённого успеха coordinated-upgrade запускает два фиксированных
-привилегированных worker: release-gate очищает gates, broker — файлы bin и хранилище исполнителя.
-Счётчики `deleted`/`deleted_bytes` возвращаются в `cleanup` результата,
-сохраняются в `retention-report` журнала операции и печатаются в systemd journal.
-Self-deploy также вызывает workers после записи успешной квитанции и возвращает
-`cleanup` через статус выпуска. Ошибка уборки сохраняет успешный результат
-выпуска; неизвестные счётчики остаются null.
-
-Gates создаёт `packaging/native/release-gate.py` в AUTHORITY. Archive переносит
-только фиксированный bootstrap, retirement и core129 используют блокировки;
-они не создают SHA-каталоги выпусков. По умолчанию сохраняются последние 6 по
-mtime плюс все gates, связанные с фактическими SHA прода/отката, незавершёнными
-или отсутствующими квитанциями. Частичные, битые каталоги, ссылки, mount points
-и каталоги с `.lock` сохраняются. Обе блокировки выпуска удерживаются при уборке;
-новые права sandbox не требуются.
+После подтверждённого обновления пары Go-установщик запускает фиксированный
+`release-cleanup-worker`. Счётчики `deleted` и `deleted_bytes` возвращаются в
+`cleanup` и сохраняются в `retention-report` журнала. Ошибка уборки сохраняет
+успешный результат установки. Исторические gates остаются на диске для
+проверки старых выпусков и отката.
 
 Версионные файлы bin создают `release_local`, Go-обработчик `mcpshka release-artifact`
-и root staging в `internal/rootbroker/release_apply.go`. Текущий Makefile их не создаёт.
+и root staging в `internal/releaseapply/stage.go`. Текущий Makefile их не создаёт.
 Сохраняются последние 3 завершённые версии плюс прод, откат и pending builds.
 Устаревшие candidate, receipt, release-plan, manifest, deploy-request и
 coordinated-release удаляются только по доказательству завершения. Сначала
@@ -25,10 +15,8 @@ coordinated-release удаляются только по доказательс�
 Незавершённый coordinated-журнал защищает свой выпуск и откат. Отсутствующая
 или противоречивая история сохраняет файлы.
 
-Для проверки без удаления: параметры coordinated-upgrade `--retention-dry-run`,
-`--keep-gates N`, `--keep-versions N` (по умолчанию 6 и 3). Фиксированные root
-workers также поддерживают `retain-gates --version VERSION --keep N --dry-run`
-и `release-cleanup-worker dry-run [N]`. Dry-run не записывает историю установки.
+Для проверки без удаления используйте `release-cleanup-worker dry-run [N]`.
+Dry-run сохраняет существующую историю установки.
 
 После успешного coordinated `release_apply` дополнительно планируется проход через 30 секунд.
 Broker также запускает его при старте и каждый час. Отдельный root-worker

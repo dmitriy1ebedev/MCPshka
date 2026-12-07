@@ -67,7 +67,7 @@ jobs:
           cache: true
       - name: Go vet and tests, shard 1 of 3 (unprivileged)
         run: sh packaging/ci/release_shard.sh 1
-      - name: Native release and root-policy contracts
+      - name: Legacy packaging and root-policy contracts
         run: |
           python3 -m venv "$RUNNER_TEMP/mcpshka-python"
           "$RUNNER_TEMP/mcpshka-python/bin/python" -m pip install --disable-pip-version-check -r packaging/native/requirements-cloud.txt

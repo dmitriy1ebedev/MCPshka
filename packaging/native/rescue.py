@@ -117,7 +117,7 @@ def recover(mode):
  installed=raw.decode().strip().removeprefix('mcpshka ')
  plan=pathlib.Path('/root/repos/mcpshka/bin')/('mcpshka-coordinated-release-'+installed+'.json')
  if not code and re.fullmatch(r'0\.[0-9]{1,3}\.[0-9]{1,6}',installed) and plan.is_file():
-  code,raw=run(['/usr/local/libexec/mcpshka-coordinated-upgrade','--version',installed,'--rollback'],600)
+  code,raw=run(['/usr/local/libexec/mcpshka-broker','coordinated-upgrade','--version',installed,'--rollback'],600)
   if code:raise ValueError('paired rollback failed; inspect the coordinated journal, never repeat blindly')
   return {'before':before,'state':'rolled_back','paired':True,'from':installed,'result':json.loads(raw.decode().strip().splitlines()[-1])}
  previous=pathlib.Path('/usr/local/bin/mcpshka.previous')
