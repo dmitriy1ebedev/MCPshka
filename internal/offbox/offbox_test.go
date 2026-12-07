@@ -220,7 +220,8 @@ func TestAllWakesAtCapacityFallBackImmediatelyAndShowWhy(t *testing.T) {
 		}
 	}
 	s, err := (View{Hub: d.Hub, Local: localJobs{}}).Get(j.ID)
-	if err != nil || calls != 1 || s.ID != "h96-job" || s.Queue == nil || !strings.Contains(s.Queue.Reason, "all CI wakes returned CI_CAPACITY_UNAVAILABLE") {
+	// DEL-3: the H96 fallback keeps the caller's job id.
+	if err != nil || calls != 1 || s.ID != j.ID || s.Queue == nil || !strings.Contains(s.Queue.Reason, "all CI wakes returned CI_CAPACITY_UNAVAILABLE") {
 		t.Fatalf("calls=%d status=%+v queue=%+v err=%v", calls, s, s.Queue, err)
 	}
 }
