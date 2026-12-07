@@ -315,8 +315,8 @@ func WorkflowRouteForGoal(goal string) ([]string, string) {
 			"Check the holder and deployment. If a Face ID window is needed, call admin_session_prepare then admin_session_begin, and put the approval link on the last line. After approval, call lease_recover action=stale_preview, then action=stale_release with its exact plan. Only on the owner's explicit «принудительно», use lease_recover action=force_reset pinned to the observed lease. Work is saved in rescue/<lease> and the old holder gets LEASE_REVOKED_BY_OWNER. Shell: sudo mcpshka lease reset [--force] <project>. Reconcile UNKNOWN before any new operation."
 	}
 	if has("mcpshka", "мспишк", "мспшк", "мцпшк", "mspshka") && !has("diag", "диаг", "lane", "лэйн") && has("подним", "обнов", "выпуст", "выпуск", "релиз", "выкат", "install", "upgrade", "deploy", "release") {
-		return []string{"release_prepare", "project_deploy", "project_verify"},
-			"Primary self-release: pin protected main and authenticated GitHub CI five-suite ARM64 artifact; release_prepare(source=github) -> release_status(success) -> signed paired project_deploy -> reconcile project_deploy_status -> project_verify exact installed controller/broker SHA, tunnel, rollback and cleanup. Local fenced release_apply is fallback only when valid permits exist. UNKNOWN requires original ID reconciliation; never bypass policy using root/RDC."
+		return []string{"ship", "release_apply", "project_verify"},
+			"Self-release goes through the release queue: ship the branch (integration, public CI, build, stage, install under Face ID, verify). release_apply installs a sealed paired build; project_verify checks the installed controller/broker, tunnel and rollback. UNKNOWN requires original ID reconciliation; never bypass policy using root/RDC."
 	}
 	return nil, ""
 }

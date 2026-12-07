@@ -2,18 +2,13 @@
 package releaseprep
 
 import (
-	"archive/zip"
 	"bytes"
-	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +21,6 @@ const Command = "/usr/local/bin/mcpshka"
 const maxArchive = 64 << 20 // = executor.MaxReleaseImage (BUG-20261023-80)
 
 var versionPattern = regexp.MustCompile(`^0\.[0-9]{1,3}\.[0-9]{1,6}$`)
-var inboxPattern = regexp.MustCompile(`^/var/lib/mcpshka/artifact-inbox/[a-f0-9]{32}\.blob$`)
 var errInvalid = errors.New("release artifact validation failed; reconcile original job and candidate before retry")
 
 func invalid(reason string) error {
@@ -183,154 +177,11 @@ func strict(raw []byte, out any) error {
 	}
 	return nil
 }
-func parse(raw []byte) (request, error) {
-	var r request
-	if len(raw) > 8192 || strict(raw, &r) != nil || !versionPattern.MatchString(r.Version) || !versionPattern.MatchString(r.CurrentVersion) || r.Version == r.CurrentVersion || !digest(r.SourceDigest, 64) {
-		return r, invalid("invalid release request size, JSON, version pair, or source digest")
-	}
-	c := r.Receipt
-	if (c.Schema != "mcpshka.operator-verified-ci/v1" && c.Schema != "mcpshka.operator-verified-ci/v2") || c.Provider != "github" || c.Repository != "dmitriy1ebedev/mcpshka" || c.RunID <= 0 || c.ArtifactID <= 0 || c.Conclusion != "success" || c.SourceDigest != r.SourceDigest || !digest(c.SourceSHA, 40) || !digest(c.HeadSHA, 40) || !digest(c.Tree, 40) || !digest(c.ArchiveSHA, 64) || len(c.Suites) != 5 {
-		return r, invalid("invalid CI receipt metadata, source identity, archive digest, or suite count")
-	}
-	for _, s := range []string{"release", "race", "fuzz", "build", "release-arm64"} {
-		if c.Suites[s] != "success" {
-			return r, invalid("CI suite did not succeed: " + s)
-		}
-	}
-	if c.BinarySHA != "" && !digest(c.BinarySHA, 64) || c.BrokerSHA != "" && !digest(c.BrokerSHA, 64) || c.Schema == "mcpshka.operator-verified-ci/v1" && c.BrokerSHA != "" {
-		return r, invalid("invalid binary digest or broker digest not allowed by receipt schema")
-	}
-	var number int
-	fmt.Sscanf(r.Version, "0.1.%d", &number)
-	if number >= 134 && c.Schema != "mcpshka.operator-verified-ci/v2" {
-		return r, invalid("release version requires CI receipt schema v2")
-	}
-	return r, nil
-}
-func validateURL(raw string) error {
-	if len(raw) > 8192 {
-		return invalid("artifact URL exceeds length limit")
-	}
-	for _, c := range raw {
-		if c <= 32 {
-			return invalid("artifact URL contains whitespace or control characters")
-		}
-	}
-	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "https" || !strings.HasSuffix(u.Hostname(), ".oaiusercontent.com") || u.User != nil || u.Fragment != "" || u.Port() != "" && u.Port() != "443" {
-		return invalid("artifact URL violates scheme, host, port, userinfo, or fragment policy")
-	}
-	return nil
-}
-func download(ctx context.Context, raw string) ([]byte, error) {
-	if validateURL(raw) != nil {
-		return nil, invalid("artifact download URL failed validation")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return invalid("artifact download redirect rejected") }}
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
-	if e != nil {
-		return nil, invalid("cannot construct artifact download request")
-	}
-	response, e := client.Do(req)
-	if e != nil {
-		return nil, errors.New("release artifact download failed; reconcile original job before retry")
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.ContentLength > maxArchive {
-		return nil, invalid("unexpected artifact HTTP status or content length")
-	}
-	data, e := io.ReadAll(io.LimitReader(response.Body, maxArchive+1))
-	if e != nil || len(data) > maxArchive {
-		return nil, invalid("cannot read artifact response within size limit")
-	}
-	return data, nil
-}
-func unpack(raw []byte, r request) ([]byte, []byte, identity, error) {
-	var id identity
-	if len(raw) < 22 || len(raw) > maxArchive || sum(raw) != r.Receipt.ArchiveSHA {
-		return nil, nil, id, invalid("artifact ZIP size or SHA-256 mismatch")
-	}
-	start := max(0, len(raw)-65557)
-	end := bytes.LastIndex(raw[start:], []byte("PK\x05\x06"))
-	if end < 0 {
-		return nil, nil, id, invalid("artifact ZIP end record missing")
-	}
-	end += start
-	if end+22 > len(raw) {
-		return nil, nil, id, invalid("artifact ZIP end record truncated")
-	}
-	tail := raw[end:]
-	count := int(binary.LittleEndian.Uint16(tail[10:12]))
-	size := uint64(binary.LittleEndian.Uint32(tail[12:16]))
-	offset := uint64(binary.LittleEndian.Uint32(tail[16:20]))
-	comment := int(binary.LittleEndian.Uint16(tail[20:22]))
-	if binary.LittleEndian.Uint16(tail[4:6]) != 0 || binary.LittleEndian.Uint16(tail[6:8]) != 0 || int(binary.LittleEndian.Uint16(tail[8:10])) != count || count != 8 && count != 11 || size > 16384 || offset+size != uint64(end) || end+22+comment != len(raw) {
-		return nil, nil, id, invalid("invalid artifact ZIP directory layout or entry count")
-	}
-	archive, e := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	if e != nil || len(archive.File) != count {
-		return nil, nil, id, invalid("cannot open artifact ZIP or entry count mismatch")
-	}
-	names := map[string]bool{}
-	for _, n := range []string{"checks.log", "mcpshka-linux-arm64", "release-arm64-buildinfo.txt", "release-arm64-sha256.txt", "source-identity.json", "source-sha.txt", "source-tree.txt", "toolchain.txt"} {
-		names[n] = true
-	}
-	if count == 11 {
-		for _, n := range []string{"mcpshka-broker-linux-arm64", "broker-arm64-sha256.txt", "broker-arm64-buildinfo.txt"} {
-			names[n] = true
-		}
-	}
-	values := map[string][]byte{}
-	for _, f := range archive.File {
-		limit := uint64(65536)
-		if f.Name == "mcpshka-linux-arm64" || f.Name == "mcpshka-broker-linux-arm64" {
-			limit = maxArchive
-		}
-		if !names[f.Name] || values[f.Name] != nil || !f.Mode().IsRegular() || f.Flags&1 != 0 || f.Method != zip.Store && f.Method != zip.Deflate || f.UncompressedSize64 == 0 || f.UncompressedSize64 > limit {
-			return nil, nil, id, invalid("invalid ZIP entry name, type, compression, or size")
-		}
-		stream, e := f.Open()
-		if e != nil {
-			return nil, nil, id, invalid("cannot open ZIP entry")
-		}
-		data, e := io.ReadAll(io.LimitReader(stream, int64(limit)+1))
-		stream.Close()
-		if e != nil || uint64(len(data)) != f.UncompressedSize64 {
-			return nil, nil, id, invalid("cannot read ZIP entry or uncompressed size mismatch")
-		}
-		values[f.Name] = data
-	}
-	if strict(values["source-identity.json"], &id) != nil || id.Schema != "mcpshka.source-identity/v1" || id.SourceDigest != r.SourceDigest || id.FileCount <= 0 || id.FileCount > 100000000 || id.TotalBytes <= 0 || id.TotalBytes > 100000000 || strings.TrimSpace(string(values["source-sha.txt"])) != r.Receipt.SourceSHA || strings.TrimSpace(string(values["source-tree.txt"])) != r.Receipt.Tree {
-		return nil, nil, id, invalid("source identity metadata or receipt binding mismatch")
-	}
-	image := values["mcpshka-linux-arm64"]
-	broker := values["mcpshka-broker-linux-arm64"]
-	check := func(data []byte, name, checksum, build string) bool {
-		parts := strings.Fields(string(values[checksum]))
-		info := string(values[build])
-		return len(parts) == 2 && parts[0] == sum(data) && filepath.Base(parts[1]) == name && len(data) >= 64 && bytes.Equal(data[:6], []byte("\x7fELF\x02\x01")) && binary.LittleEndian.Uint16(data[18:20]) == 183 && strings.Contains(info, "GOARCH=arm64") && strings.Contains(info, "CGO_ENABLED=1")
-	}
-	if !check(image, "mcpshka-linux-arm64", "release-arm64-sha256.txt", "release-arm64-buildinfo.txt") || r.Receipt.BinarySHA != "" && r.Receipt.BinarySHA != sum(image) {
-		return nil, nil, id, invalid("controller binary format, build info, or digest mismatch")
-	}
-	if (r.Receipt.Schema == "mcpshka.operator-verified-ci/v2") != (broker != nil) || broker != nil && (!check(broker, "mcpshka-broker-linux-arm64", "broker-arm64-sha256.txt", "broker-arm64-buildinfo.txt") || r.Receipt.BrokerSHA != "" && r.Receipt.BrokerSHA != sum(broker)) {
-		return nil, nil, id, invalid("broker presence, binary format, build info, or digest mismatch")
-	}
-	return image, broker, id, nil
-}
 
 func sameFile(a, b os.FileInfo) bool {
 	x, ok := a.Sys().(*syscall.Stat_t)
 	y, other := b.Sys().(*syscall.Stat_t)
 	return ok && other && os.SameFile(a, b) && a.Size() == b.Size() && a.Mode() == b.Mode() && a.ModTime() == b.ModTime() && x.Ctim == y.Ctim && x.Uid == y.Uid && x.Nlink == y.Nlink
-}
-func readRegular(path string, limit int64, owner uint32, private bool) ([]byte, error) {
-	var raw []byte
-	err := scanRegular(path, limit, owner, private, func(r io.Reader) error { var e error; raw, e = io.ReadAll(r); return e })
-	return raw, err
 }
 func hashRegular(path string, limit int64, owner uint32) (string, error) {
 	h := sha256.New()
@@ -442,27 +293,6 @@ func canonical(v any) []byte { raw, _ := json.Marshal(v); return raw }
 
 var artifactStatfs = syscall.Statfs
 
-func prepare(raw []byte, r request, env environment) (map[string]any, error) {
-	var disk syscall.Statfs_t
-	if artifactStatfs(env.repo, &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < max(uint64(3<<30), uint64(disk.Blocks)*uint64(disk.Bsize)/10)+(96<<20) {
-		return nil, errors.New("release artifact disk reserve insufficient")
-	}
-	image, broker, id, e := unpack(raw, r)
-	if e != nil {
-		return nil, e
-	}
-	c := r.Receipt
-	c.BinarySHA = sum(image)
-	if broker != nil {
-		c.BrokerSHA = sum(broker)
-	}
-	// Maps preserve the installed Python gate's sorted canonical JSON contract.
-	var ci map[string]json.RawMessage
-	if json.Unmarshal(canonical(c), &ci) != nil {
-		return nil, invalid("cannot encode canonical CI receipt as an object")
-	}
-	return stage(image, broker, id, request{Version: r.Version, CurrentVersion: r.CurrentVersion, SourceDigest: r.SourceDigest, Receipt: c}, env, canonical(ci))
-}
 func stage(image, broker []byte, id identity, r request, env environment, receiptRaw []byte) (map[string]any, error) {
 	var disk syscall.Statfs_t
 	if artifactStatfs(env.repo, &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < max(uint64(3<<30), uint64(disk.Blocks)*uint64(disk.Bsize)/10)+(96<<20) {
@@ -541,35 +371,4 @@ func stage(image, broker []byte, id identity, r request, env environment, receip
 		return nil, invalid("cannot sync staging directory")
 	}
 	return map[string]any{"schema": "mcpshka.release-prepared/v1", "candidate": candidate, "plan_sha256": sum(planRaw), "binary_sha256": c.BinarySHA, "version": r.Version, "source_identity": id, "trust": "UNTRUSTED", "deploy_authorized": false}, nil
-}
-
-// Run accepts metadata in argv and the short-lived source only from private job environment.
-func Run(ctx context.Context, raw []byte) (map[string]any, error) {
-	var source struct {
-		Source string `json:"source"`
-	}
-	if json.Unmarshal(raw, &source) == nil && source.Source == "local" {
-		return RunLocal(ctx, raw)
-	}
-	r, e := parse(raw)
-	if e != nil {
-		return nil, e
-	}
-	sourceURL, file := os.Getenv("MCPSHKA_RELEASE_URL"), os.Getenv("MCPSHKA_RELEASE_FILE")
-	if (sourceURL == "") == (file == "") {
-		return nil, invalid("exactly one artifact URL or inbox file is required")
-	}
-	var data []byte
-	if file != "" {
-		if !inboxPattern.MatchString(file) {
-			return nil, invalid("invalid artifact inbox path")
-		}
-		data, e = readRegular(file, maxArchive, uint32(os.Geteuid()), true)
-	} else {
-		data, e = download(ctx, sourceURL)
-	}
-	if e != nil {
-		return nil, e
-	}
-	return prepare(data, r, production())
 }

@@ -79,7 +79,6 @@ var Contracts = map[string]mutationContract{
 	"knowledge_import_chat":             contract("knowledge_health", "knowledge_health", "idempotency_key"),
 	"project_lease_admin_fence_repair":  contract("project_lease_admin_fence_preview", "project_lease_admin_fence_preview", "idempotency_key"),
 	"release_build_prepare":             contract("state_status", "state_status", "idempotency_key"),
-	"release_prepare":                   contract("job_status", "job_cancel", "idempotency_key"),
 	"release_local":                     contract("state_status", "state_status", "idempotency_key"),
 	"forge_ci":                          contract("job_status", "job_cancel", "idempotency_key"),
 	"git_provider_change":               replayable(contract("git_provider_query", "git_provider_query", "idempotency_key")),

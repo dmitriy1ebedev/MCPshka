@@ -194,7 +194,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
 	registerHealthTools(registry, healthCollector)
 	registerOwnerPortal(registry, healthCollector, manager.Database())
-	registerTaskPlan(registry)
 	registry.health = healthCollector
 	registerKnowledgeDIAG(registry, manager)
 	registerDIAGObserver(registry)
@@ -205,7 +204,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerBrain(registry, manager.StateDir())
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
-	registerReleases(registry, manager, idempotencyStore)
+	registerReleases(registry)
 	deps := &serverDeps{manager: manager, files: files, artifactManager: artifactManager, git: git, projects: projects,
 		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines,
 		idempotencyStore: idempotencyStore, systemdServices: systemdServices, dockerService: dockerService,

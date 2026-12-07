@@ -26,22 +26,3 @@ func TestGatewayV1KeepsMCPErrorOutsideOpaqueEnvelope(t *testing.T) {
 		t.Fatal("standard MCP error flag changed the cached v1 output schema", string(raw))
 	}
 }
-
-func TestMissingHostEnrollmentDoesNotBecomeAnExecutableTaskPlan(t *testing.T) {
-	client := catalogClient(t, nil)
-	for _, goal := range []string{"подключить новый VPS SSH Tailscale VPN", "enroll a new SSH host"} {
-		out := catalogCall(t, client, "task_plan", map[string]any{"goal": goal})
-		steps, _ := out["steps"].([]any)
-		if out["state"] != "MISSING" || len(steps) != 1 {
-			t.Fatal("missing enrollment became an executable plan", goal, out)
-		}
-		resolved := catalogCall(t, client, "tool_resolve", map[string]any{"goal": goal, "compact": true})
-		step := steps[0].(map[string]any)
-		if step["fallback"] != resolved["instructions"] {
-			t.Fatal("planner discarded the precise missing-capability reason", step, resolved)
-		}
-		if step["missing"] != true || step["tool"] != nil && step["tool"] != "" || step["fallback"] == "" {
-			t.Fatal("missing operation lost its exact recovery guidance", goal, step)
-		}
-	}
-}

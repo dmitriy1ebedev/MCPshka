@@ -92,7 +92,6 @@ var components = []Component{
 			"internal/tools/orchestration/",
 			"internal/tools/forgeops/",
 			"internal/tools/releaseops/",
-			"internal/tools/taskplan/",
 			"internal/tools/adminops/",
 			"internal/tools/hostops/",
 			"internal/tools/fstools/",

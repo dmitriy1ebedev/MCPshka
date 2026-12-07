@@ -64,7 +64,6 @@ var AliasesRU = map[string]string{
 	"exec_start":               "запустить команду выполнить",
 	"integration_approve":      "одобрить вливание интеграцию",
 	"forge_ci":                 "прогнать тесты гитверс мосхаб площадка ci",
-	"release_status":           "статус релиза выпуска версии",
 	"release_local":            "собрать релиз локально",
 	"admin":                    "резервная копия бэкап состояния executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
 	"state_status":             "состояние базы mcpshka",

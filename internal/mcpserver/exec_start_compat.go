@@ -25,7 +25,6 @@ func (d *serverDeps) runExecCompat(ctx context.Context, in ExecStartInput) (jobs
 			"executor-fence":      {false, func() (jobs.Snapshot, error) { return executorFenceCompat(ctx, manager, in) }},
 			"executor-canary":     {false, func() (jobs.Snapshot, error) { return executorCanaryCompat(ctx, manager, in) }},
 			"health-snapshot":     {false, func() (jobs.Snapshot, error) { return healthSnapshotCompat(ctx, manager, d.healthCollector, in) }},
-			"release-prepare":     {false, func() (jobs.Snapshot, error) { return releasePrepareCompat(ctx, manager, d.idempotencyStore, in) }},
 			"admin-archive":       {false, func() (jobs.Snapshot, error) { return adminArchiveCompat(ctx, manager, in) }},
 			"artifact-upload":     {false, func() (jobs.Snapshot, error) { return artifactUploadCompat(ctx, manager, d.inbox, in) }},
 			"lease-review":        {false, func() (jobs.Snapshot, error) { return leaseReviewCompat(manager, d.leases, in) }},

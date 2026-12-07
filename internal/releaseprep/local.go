@@ -246,13 +246,6 @@ func readLocalImageUntil(ctx context.Context, permit, name, want string, call lo
 	return data, nil
 }
 
-func RunLocal(ctx context.Context, raw []byte) (map[string]any, error) {
-	r, err := ParseLocalRequest(raw)
-	if err != nil {
-		return nil, err
-	}
-	return runLocal(ctx, r, production(), brokerclient.Run)
-}
 func runLocal(ctx context.Context, r LocalRequest, env environment, call localCall) (map[string]any, error) {
 	if err := awaitLocalBuild(ctx, r, call); err != nil {
 		return nil, err

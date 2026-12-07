@@ -62,18 +62,3 @@ func TestFSReadBatchThroughProtocol(t *testing.T) {
 		t.Fatal("unbounded batch accepted", result, err)
 	}
 }
-
-func TestTaskPlanShowsNativeAvailabilityWithoutExternalDispatch(t *testing.T) {
-	c := catalogClient(t, &authn.Identity{ID: "planner", Role: "reader", Scopes: []string{"task_plan", "fs_read"}})
-	out := catalogCall(t, c, "task_plan", map[string]any{"goal": "read files", "steps": []string{"fs_read"}})
-	steps := out["steps"].([]any)
-	first := steps[0].(map[string]any)
-	if out["native_capability_available"] != true || out["expected_external_calls"] != float64(0) || first["native_capability_available"] != true || first["native_readiness"] == nil {
-		t.Fatal(out)
-	}
-	denied := catalogClient(t, &authn.Identity{ID: "restricted", Role: "reader", Scopes: []string{"task_plan"}})
-	out = catalogCall(t, denied, "task_plan", map[string]any{"goal": "read files", "steps": []string{"fs_read"}})
-	if out["native_capability_available"] != false || out["state"] != "MISSING" || out["expected_external_calls"] != float64(0) {
-		t.Fatal("planner invented permission or delegated", out)
-	}
-}

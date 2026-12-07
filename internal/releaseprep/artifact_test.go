@@ -4,10 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -104,51 +101,7 @@ func TestArchiveRejectsAliasesBombsWrongArchAndDuplicates(t *testing.T) {
 		t.Fatal("trailing archive data accepted")
 	}
 }
-func TestRequestRequiresAllReleaseGatesAndStrictJSON(t *testing.T) {
-	_, r := fixture(t, nil, false)
-	raw := canonical(r)
-	if _, e := parse(raw); e != nil {
-		t.Fatal(e)
-	}
-	for _, suite := range []string{"release", "race", "fuzz", "build", "release-arm64"} {
-		r.Receipt.Suites[suite] = "unknown"
-		if _, e := parse(canonical(r)); e == nil {
-			t.Fatal("unknown CI accepted")
-		}
-		r.Receipt.Suites[suite] = "success"
-	}
-	for _, bad := range [][]byte{append(append([]byte(nil), raw...), []byte("{}")...), []byte(strings.Replace(string(raw), `"version":`, `"version":"0.1.146","version":`, 1)), []byte(strings.Replace(string(raw), `"run_id":9007199254740993`, `"run_id":true`, 1)), []byte(strings.Replace(string(raw), `"current_version":`, `"extra":0,"current_version":`, 1))} {
-		if _, e := parse(bad); e == nil {
-			t.Fatalf("invalid request accepted: %.50s", bad)
-		}
-	}
-	for _, bad := range []string{"http://files.oaiusercontent.com/a", "https://127.0.0.1/a", "https://files.oaiusercontent.com.evil/a", "https://x@files.oaiusercontent.com/a", "https://files.oaiusercontent.com:444/a", "https://files.oaiusercontent.com/a#x", "https://files.oaiusercontent.com/ a"} {
-		if validateURL(bad) == nil {
-			t.Fatalf("unsafe URL accepted %s", bad)
-		}
-	}
-	if validateURL("https://files.oaiusercontent.com/a?sig=private") != nil {
-		t.Fatal("valid artifact source rejected")
-	}
-}
 
-func TestJSONRejectsCaseAliasesBeforeTypedDecoding(t *testing.T) {
-	_, r := fixture(t, nil, false)
-	raw := string(canonical(r))
-	for _, bad := range []string{
-		strings.Replace(raw, `"version":`, `"Version":"0.1.146","version":`, 1),
-		strings.Replace(raw, `"provider":"github"`, `"provider":"wrong","Provider":"github"`, 1),
-		strings.Replace(raw, `"provider":"github"`, `"Provider":"github"`, 1),
-	} {
-		if _, err := parse([]byte(bad)); err == nil {
-			t.Fatal("case alias accepted")
-		}
-	}
-	var id identity
-	if strict([]byte(`{"Schema":"mcpshka.source-identity/v1","source_digest":"`+r.SourceDigest+`","file_count":1,"total_bytes":96}`), &id) == nil {
-		t.Fatal("identity case alias accepted")
-	}
-}
 func TestStagingResumesOnlyIdenticalPrivateFilesWithoutFollowingAliases(t *testing.T) {
 	dir := t.TempDir()
 	root, e := os.OpenRoot(dir)
@@ -227,58 +180,6 @@ func stagingFixture(t *testing.T) environment {
 	}
 	return env
 }
-func TestPreparationProducesGateCompatiblePairedManifestAndSurvivesRestart(t *testing.T) {
-	raw, r := fixture(t, nil, false)
-	env := stagingFixture(t)
-	var first []byte
-	for range 2 {
-		out, e := prepare(raw, r, env)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if out["deploy_authorized"] != false || out["trust"] != "UNTRUSTED" {
-			t.Fatal("preparation granted authority")
-		}
-		candidate := out["candidate"].(string)
-		plan, e := os.ReadFile(candidate + ".release-plan.json")
-		if e != nil {
-			t.Fatal(e)
-		}
-		if first != nil && !bytes.Equal(first, plan) {
-			t.Fatal("restart changed plan")
-		}
-		first = plan
-		ci, _ := os.ReadFile(candidate + ".ci-receipt.json")
-		if !bytes.Contains(ci, []byte(`"run_id":9007199254740993`)) {
-			t.Fatal("CI integer identity rounded")
-		}
-		var fields map[string]json.RawMessage
-		json.Unmarshal(plan, &fields)
-		var receiptSHA string
-		json.Unmarshal(fields["ci_receipt_sha256"], &receiptSHA)
-		if receiptSHA != sum(ci) {
-			t.Fatal("receipt digest not bound")
-		}
-		script := `import json,runpy,sys; g=runpy.run_path(sys.argv[1]); p=g['strict_json'](open(sys.argv[2],'rb').read()); c=g['strict_json'](open(sys.argv[3],'rb').read()); g['validate_plan'](p); g['validate_receipt'](c,p); assert g['sha'](g['canonical'](p))==sys.argv[4]; assert g['sha'](g['canonical'](c))==p['ci_receipt_sha256']`
-		// Cross-language compatibility is checked against the actual unchanged root gate.
-		gate := filepath.Join("..", "..", "packaging", "native", "release-gate.py")
-		if result, e := exec.Command("python3", "-I", "-S", "-c", script, gate, candidate+".release-plan.json", candidate+".ci-receipt.json", fmt.Sprint(out["plan_sha256"])).CombinedOutput(); e != nil {
-			t.Fatalf("root gate rejected native manifest: %s %v", result, e)
-		}
-		coordinated := filepath.Join("..", "..", "packaging", "native", "coordinated-upgrade.py")
-		paired := filepath.Join(env.repo, "bin", "mcpshka-coordinated-release-"+r.Version+".json")
-		if result, e := exec.Command("python3", "-I", "-S", "-c", `import runpy,sys; from pathlib import Path; g=runpy.run_path(sys.argv[1]); g['validate'].__globals__['BIN']=Path(sys.argv[3]); g['validate'](g['parse'](open(sys.argv[2],'rb').read()))`, coordinated, paired, filepath.Join(env.repo, "bin")).CombinedOutput(); e != nil {
-			t.Fatalf("coordinated gate rejected native manifest: %s %v", result, e)
-		}
-	}
-	// A bin symlink must not redirect native staging outside the project.
-	alias := stagingFixture(t)
-	os.Remove(filepath.Join(alias.repo, "bin"))
-	os.Symlink(filepath.Join(env.repo, "bin"), filepath.Join(alias.repo, "bin"))
-	if _, e := prepare(raw, r, alias); e == nil {
-		t.Fatal("aliased staging root accepted")
-	}
-}
 
 func TestPreparationDiskReserveFailure(t *testing.T) {
 	env := stagingFixture(t)
@@ -286,9 +187,6 @@ func TestPreparationDiskReserveFailure(t *testing.T) {
 		artifactStatfs = func(_ string, st *syscall.Statfs_t) error {
 			*st = syscall.Statfs_t{Bsize: 4096, Blocks: 20 << 18, Bavail: 2 << 18}
 			return fault
-		}
-		if _, err := prepare(nil, request{}, env); err == nil || !strings.Contains(err.Error(), "disk reserve insufficient") {
-			t.Fatal("prepare admitted low or unknown disk", err)
 		}
 		if _, err := stage(nil, nil, identity{}, request{}, env, nil); err == nil || !strings.Contains(err.Error(), "disk reserve insufficient") {
 			t.Fatal("stage admitted low or unknown disk", err)
