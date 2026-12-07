@@ -3,6 +3,7 @@ package failure
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 )
 
@@ -78,7 +79,11 @@ func Classify(err error, denialSuffix func(string) string) error {
 	for _, rule := range rules {
 		for _, mark := range rule.marks {
 			if ContainsMark(text, mark) {
-				return &Classified{Class: rule.class, Next: DefaultAction(rule.class).String(), Err: err, suffix: denialSuffix}
+				next := DefaultAction(rule.class)
+				if named, ok := ActionInText(err.Error()); ok {
+					next = named
+				}
+				return &Classified{Class: rule.class, Next: next.String(), Err: err, suffix: denialSuffix}
 			}
 		}
 	}
@@ -87,6 +92,27 @@ func Classify(err error, denialSuffix func(string) string) error {
 		return NewHold(FencedUnknown, HoldCode(err.Error()), "mcpserver.classifyFailure", "HOLD without a registered reason; the code names the failed check, inspect operation before retry", err)
 	}
 	return err
+}
+
+// namedStep finds the step an error text names itself: «wait for it with
+// storage_transfer_status id=…» was answered with the class default
+// tool_resolve project_lease_status (07.12, A-6).
+var namedStep = regexp.MustCompile(`(?:wait for it with|next_action:|next step:|then call|call)\s+([a-z][a-z0-9_]{2,63})((?:\s+[a-z_]+=[^\s,;)]+)*)`)
+
+// ActionInText returns the tool call an error message names, with its
+// key=value arguments.
+func ActionInText(text string) (Action, bool) {
+	m := namedStep.FindStringSubmatch(text)
+	if m == nil || !strings.Contains(m[1], "_") {
+		return Action{}, false
+	}
+	a := Action{Tool: m[1], Arguments: map[string]any{}}
+	for _, kv := range strings.Fields(m[2]) {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			a.Arguments[k] = strings.TrimRight(v, ".")
+		}
+	}
+	return a, true
 }
 
 // HoldCode turns an untyped HOLD text into a stable code naming the failed
