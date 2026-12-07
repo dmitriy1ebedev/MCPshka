@@ -86,6 +86,7 @@ var components = []Component{
 			"internal/rootbroker/",
 			"internal/releaseapply/",
 			"internal/releaseworker/",
+			"internal/upgrader/",
 			"internal/hostevents/",
 			"internal/brokerdocker/",
 			"internal/tools/cloud/",

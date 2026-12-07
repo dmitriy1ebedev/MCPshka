@@ -98,4 +98,6 @@ type WorkerResult struct {
 	Unit        string `json:"unit"`
 	State       string `json:"state"`
 	Origin      string `json:"origin,omitempty"`
+	// GoCheck is the Go installer's verdict on the same plan (R-7 shadow run).
+	GoCheck string `json:"go_check,omitempty"`
 }

@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/executor"
 	"mcpshka/internal/releaseapply"
 	"mcpshka/internal/transientunit"
+	"mcpshka/internal/upgrader"
 )
 
 // Store is the protected Git parent that holds the integrated main.
@@ -140,13 +141,14 @@ func RunWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 	if out, err := check.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("coordinated check refused: %.1024s", bytes.TrimSpace(out))
 	}
+	goCheck := shadowCheck(version, helper)
 	if err := releaseapply.RotateHelper(HelperTarget, files["coordinated-upgrade.py"]); err != nil {
 		return nil, err
 	}
 	unit := Unit(version)
 	// Seal the report before the helper can restart our broker/pipe.
 	raw, err := json.Marshal(releaseapply.WorkerResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
-		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING", Origin: origin})
+		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING", Origin: origin, GoCheck: goCheck})
 	if err != nil {
 		return nil, err
 	}
@@ -162,4 +164,14 @@ func RunWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 		return nil, fmt.Errorf("apply not started: %w (report: %v)", launchErr, saveErr)
 	}
 	return raw, err
+}
+
+// shadowCheck runs the Go installer's check on the plan Python just accepted
+// (R-7 stage 1). Its verdict is only reported: Python still decides and applies.
+var shadowCheck = func(version, helper string) string {
+	u := upgrader.Upgrader{P: upgrader.Host, S: upgrader.HostSys(upgrader.Host), Version: version, HelperSource: helper}
+	if _, err := u.Run(true); err != nil {
+		return fmt.Sprintf("%.300s", err)
+	}
+	return "READY"
 }

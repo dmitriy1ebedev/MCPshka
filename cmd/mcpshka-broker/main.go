@@ -18,6 +18,7 @@ import (
 	"mcpshka/internal/statebackup"
 	"mcpshka/internal/storagefabric"
 	"mcpshka/internal/unitbus"
+	"mcpshka/internal/upgrader"
 	native "mcpshka/packaging/native"
 	"net"
 	"os"
@@ -172,6 +173,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, "release retention:", err)
 			os.Exit(1)
 		}
+	case "coordinated-upgrade":
+		raw, err := upgrader.Main(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "coordinated upgrade:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "host-cleanup-worker":
 		raw, err := hostcleanup.RunWorker()
 		if err != nil {
