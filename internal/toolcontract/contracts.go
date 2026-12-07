@@ -121,6 +121,7 @@ var Contracts = map[string]mutationContract{
 	"proc_send":                         contract("proc_list", "proc_kill", "idempotency_key"),
 	"proc_kill":                         contract("proc_list", "proc_kill", "session_id"),
 	"fs_move":                           contract("state_status", "fs_stat", "idempotency_key"),
+	"fs_copy":                           contract("fs_stat", "fs_stat", "idempotency_key"),
 	"fs_mkdir":                          contract("fs_stat", "fs_mkdir", "idempotency_key"),
 	"ps_kill":                           contract("ps_list", "ps_list", "idempotency_key"),
 	"exec_start":                        contract("job_status", "job_cancel", "idempotency_key"),

@@ -15,6 +15,13 @@ type MoveInput struct {
 	LeaseToken     string `json:"lease_token,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
+type CopyInput struct {
+	Source         string `json:"source" jsonschema:"Regular file inside the allowed roots."`
+	Destination    string `json:"destination" jsonschema:"File path inside the allowed roots; missing parents (up to 8) are created."`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"SHA-256 of an existing destination to replace; omit to create."`
+	LeaseToken     string `json:"lease_token,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+}
 type MkdirInput struct {
 	Path           string `json:"path"`
 	LeaseToken     string `json:"lease_token,omitempty"`
@@ -57,6 +64,16 @@ func registerOperations(add func(tooldef.Def), d Deps) {
 			var err error
 			out, err = d.Files.Move(in.Source, in.Destination, in.Overwrite)
 			return err
+		})
+		return nil, out, err
+	}))
+	add(tooldef.New(&mcp.Tool{Name: "fs_copy", Description: "Copy one regular file (binary too, up to 4 MiB) inside the allowed roots on the server — between worktrees or into a project — and return its SHA-256; no base64 through the chat. Creates the destination, or replaces it with expected_sha256; same lease and idle-project rules as fs_write. No directories or symlinks.", Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CopyInput) (*mcp.CallToolResult, filesystem.AtomicWriteResult, error) {
+		out, err := d.writeFile(ctx, in.Destination, in.LeaseToken, func(token string) (filesystem.AtomicWriteResult, error) {
+			result, err := d.Files.CopyFile(in.Source, in.Destination, in.ExpectedSHA256)
+			if err == nil && d.Leases != nil {
+				d.Leases.NoteWrite(in.Destination, token, result.NewSHA256)
+			}
+			return result, err
 		})
 		return nil, out, err
 	}))
