@@ -506,15 +506,26 @@ func (i *Inbox) cancel(root *os.Root, r uploadRecord) (uploadRecord, error) {
 	return r, i.save(r)
 }
 
+// ReadyRetention is how long a completed artifact stays in the inbox after
+// its receiving window: the inbox is a transfer buffer. 07.12: 32 ready blobs
+// from October/November held the whole quota and storage_upload file= got
+// QUOTA_EXHAUSTED (MCP-280).
+const ReadyRetention = 6 * 24 * time.Hour
+
 // reclaimExpired frees the quota of the owner's uploads that expired while
 // receiving: they can no longer complete (MCP-280: expired reservations
-// kept the inbox at QUOTA_EXHAUSTED with nothing to review). Completed
-// artifacts and other owners' uploads are left alone.
+// kept the inbox at QUOTA_EXHAUSTED with nothing to review), and of any
+// owner's completed artifacts older than ReadyRetention. Another owner's
+// fresh or still receiving uploads are left alone.
 func (i *Inbox) reclaimExpired(root *os.Root, owner string) error {
 	var dead []uploadRecord
 	e := i.db.Scan(uploadPrefix, func(_ string, b []byte) error {
 		var r uploadRecord
-		if json.Unmarshal(b, &r) == nil && r.Owner == owner && r.State == "receiving" && !i.now().Before(r.ExpiresAt) && validHex(r.ID, 16) {
+		if json.Unmarshal(b, &r) != nil || !validHex(r.ID, 16) {
+			return nil
+		}
+		if r.State == "ready" && !i.now().Before(r.ExpiresAt.Add(ReadyRetention)) ||
+			r.Owner == owner && r.State == "receiving" && !i.now().Before(r.ExpiresAt) {
 			dead = append(dead, r)
 		}
 		return nil
