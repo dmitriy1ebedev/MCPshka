@@ -1,22 +1,24 @@
-package rootbroker
+package brokerintegration
 
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
-	"time"
+	"mcpshka/internal/transientunit"
 )
 
-func integrationExecutorAction(action string) bool {
+func ExecutorAction(action string) bool {
 	switch action {
 	case "integration-status", "integration-recovery-status", "integration-recover", "integration-launch", "integration-worker-status", "integration-worker-fence", "integration-worker-recover", "integration-abort":
 		return true
 	}
 	return false
 }
-func integrationUnitArgs(m executor.IntegrationLaunch) []string {
+func (b Broker) UnitArgs(m executor.IntegrationLaunch) []string {
 	return heavyqueue.HeavyUnitArgs([]string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + m.LaunchID + ".service",
 		"--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group",
 		"--property=RuntimeMaxSec=780s", "--property=TimeoutStopSec=5s",
@@ -31,10 +33,10 @@ func integrationUnitArgs(m executor.IntegrationLaunch) []string {
 		// repository as the service user, so keep it ambient like other units.
 		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
 		"--property=ReadWritePaths=" + executor.AuthorityRoot + " " + m.Claim.Repository.CommonDir,
-		"--property=InaccessiblePaths=-" + DefaultSocketPath,
-		executorHelper, "executor-integration-worker", m.Pin.PermitID, m.LaunchID})
+		"--property=InaccessiblePaths=-" + b.SocketPath,
+		b.Helper, "executor-integration-worker", m.Pin.PermitID, m.LaunchID})
 }
-func runIntegrationAction(ctx context.Context, args []string, a executor.IntegrationApproval) (result []byte, retErr error) {
+func (b Broker) RunAction(ctx context.Context, args []string, a executor.IntegrationApproval) (result []byte, retErr error) {
 	budget := time.Duration(0)
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = time.Until(deadline)
@@ -96,7 +98,7 @@ func runIntegrationAction(ctx context.Context, args []string, a executor.Integra
 		if err != nil {
 			return nil, err
 		}
-		if err := validateRootOwnedExecutable(executorHelper); err != nil {
+		if err := b.ValidateHelper(b.Helper); err != nil {
 			return nil, err
 		}
 		c, err := executor.OpenAuthority()
@@ -106,14 +108,12 @@ func runIntegrationAction(ctx context.Context, args []string, a executor.Integra
 		err = c.DispatchIntegration(ctx, m, func() error {
 			launchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			cmd := brokerCommand(launchCtx, "/usr/bin/systemd-run", integrationUnitArgs(m)...)
+			cmd := transientunit.CommandContext(launchCtx, "/usr/bin/systemd-run", b.UnitArgs(m)...)
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-			var out limitedBuffer
-			out.limit = 4096
-			cmd.Stdout = &out
-			cmd.Stderr = &out
+			out := b.NewOutput(4096)
+			cmd.Stdout, cmd.Stderr = out, out
 			cmd.WaitDelay = 3 * time.Second
-			if err := cmd.Run(); err != nil || out.truncated {
+			if err := cmd.Run(); err != nil || out.Truncated() {
 				if launchCtx.Err() != nil && failure.Details(err) == nil {
 					return failure.Context(launchCtx, "rootbroker.runIntegrationAction.dispatch", 10*time.Second, err)
 				}

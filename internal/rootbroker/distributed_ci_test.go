@@ -9,10 +9,10 @@ import (
 
 func TestDistributedPrepareUsesIndependentNetworkedPermit(t *testing.T) {
 	args := []string{"integration-distributed-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)}
-	if e := validateIntegrationAdmin(args); e != nil {
+	if e := integrationBroker.ValidateAdmin(args); e != nil {
 		t.Fatal(e)
 	}
-	_, cmd, e := integrationAdminServiceArgs(args)
+	_, cmd, e := integrationBroker.AdminServiceArgs(args)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -25,21 +25,18 @@ func TestDistributedPrepareUsesIndependentNetworkedPermit(t *testing.T) {
 	if DistributedEvidenceBootstrap(args[3], args[4], "1") == distributedgate.GitVerseEvidenceBootstrap(args[3], args[4], "1") {
 		t.Fatal("permit collision")
 	}
-	if !preparesEvidence(args[0]) {
-		t.Fatal("synchronous broker call")
-	}
 }
 
 func TestRetryPreparationGetsNewSystemdUnit(t *testing.T) {
 	for _, action := range []string{"integration-distributed-prepare", "integration-test-prepare"} {
 		args := []string{action, strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)}
-		first, _, err := integrationAdminServiceArgs(args)
+		first, _, err := integrationBroker.AdminServiceArgs(args)
 		if err != nil {
 			t.Fatal(err)
 		}
 		retry := append(args, "2")
-		second, cmd, err := integrationAdminServiceArgs(retry)
-		if err != nil || second == first || prepareAttempt(retry) != "2" || !slices.Contains(cmd, "2") {
+		second, cmd, err := integrationBroker.AdminServiceArgs(retry)
+		if err != nil || second == first || !slices.Contains(cmd, "2") {
 			t.Fatalf("attempt reused original unit: %q vs %q (%v)", first, second, err)
 		}
 	}

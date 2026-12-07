@@ -1,4 +1,4 @@
-package rootbroker
+package brokerintegration
 
 import (
 	"bytes"
@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mcpshka/internal/ciscratch"
-	"mcpshka/internal/failure"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,12 +20,15 @@ import (
 	"time"
 
 	"mcpshka/internal/cievidence"
+	"mcpshka/internal/ciscratch"
 	"mcpshka/internal/distributedgate"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/rootstate"
 	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/transientunit"
 	"mcpshka/internal/ventagit"
 )
 
@@ -38,13 +39,13 @@ import (
 // integration-test-prepare SESSION OWNER REPO COMMIT [ATTEMPT]
 // integration-ci-prepare SESSION OWNER REPO COMMIT [ATTEMPT]
 // integration-approve SESSION OWNER STORE PERMIT ITEM_JSON
-func validateIntegrationAdmin(args []string) error {
-	if len(args) < 3 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" {
+func (b Broker) ValidateAdmin(args []string) error {
+	if len(args) < 3 || !b.ValidHex(args[1], 32) || !b.SafeOwner(args[2]) || args[2] == "local-stdio" {
 		return errors.New("integration action requires the administrative session and owner")
 	}
 	switch args[0] {
 	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare", "release-build-prepare":
-		if (len(args) != 5 && len(args) != 6) || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
+		if (len(args) != 5 && len(args) != 6) || !b.ValidRepository(args[3]) || filepath.Clean(args[3]) != args[3] || !b.ValidHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
 			return errors.New("module test preparation requires an immediate repository, commit and optional attempt 1-9")
 		}
 		// MCP-269: cievidence currently authenticates only the immutable
@@ -55,23 +56,23 @@ func validateIntegrationAdmin(args []string) error {
 		}
 		return nil
 	case "integration-approve":
-		if len(args) != 6 || !validHex(args[3], 32) || !validHex(args[4], 32) {
+		if len(args) != 6 || !b.ValidHex(args[3], 32) || !b.ValidHex(args[4], 32) {
 			return errors.New("approval requires protected store and test permit identities")
 		}
-		_, err := decodeIntegrationItem(args[5])
+		_, err := b.decodeIntegrationItem(args[5])
 		return err
 	}
 	return errors.New("unsupported integration action")
 }
 
-func decodeIntegrationItem(raw string) (integrationqueue.RuntimeItem, error) {
+func (b Broker) decodeIntegrationItem(raw string) (integrationqueue.RuntimeItem, error) {
 	var item integrationqueue.RuntimeItem
 	if len(raw) > 8192 {
 		return item, errors.New("integration item exceeds budget")
 	}
 	d := json.NewDecoder(strings.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&item) != nil || d.Decode(new(any)) != io.EOF || !integrationqueue.ValidRequest(item.Request) || !validHex(item.ExecutionID, 32) || item.State != integrationqueue.Pending {
+	if d.Decode(&item) != nil || d.Decode(new(any)) != io.EOF || !integrationqueue.ValidRequest(item.Request) || !b.ValidHex(item.ExecutionID, 32) || item.State != integrationqueue.Pending {
 		return item, errors.New("invalid pending integration item")
 	}
 	return item, nil
@@ -90,13 +91,12 @@ func prepareAttempt(args []string) string {
 	return "1"
 }
 
-func integrationAdminServiceArgs(args []string) (string, []string, error) {
-	if err := validateIntegrationAdmin(args); err != nil {
+func (b Broker) AdminServiceArgs(args []string) (string, []string, error) {
+	if err := b.ValidateAdmin(args); err != nil {
 		return "", nil, err
 	}
-	raw, _ := json.Marshal(args)
-	unit := "mcpshka-integration-admin-" + shaHex(raw)[:32]
-	worker := []string{executorHelper, "integration-admin-worker", args[0]}
+	unit := adminUnit(args)
+	worker := []string{b.Helper, "integration-admin-worker", args[0]}
 	binds := "/root/repos"
 	network := []string{"--property=PrivateNetwork=yes", "--property=RestrictAddressFamilies=AF_UNIX"}
 	switch args[0] {
@@ -116,7 +116,7 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-approve":
-		item, _ := decodeIntegrationItem(args[5])
+		item, _ := b.decodeIntegrationItem(args[5])
 		if integrationqueue.IsGitHubImport(item.Request.ID) {
 			binds += " " + cievidence.TokenPath
 			network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
@@ -147,30 +147,28 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	return unit, heavyqueue.HeavyUnitArgs(append(command, worker...)), nil
 }
 
-func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {
-	unit, command, err := integrationAdminServiceArgs(args)
+func (b Broker) RunAdmin(ctx context.Context, args []string) ([]byte, error) {
+	unit, command, err := b.AdminServiceArgs(args)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateRootOwnedExecutable(executorHelper); err != nil {
+	if err := b.ValidateHelper(b.Helper); err != nil {
 		return nil, err
 	}
-	lock, _, err := adminLegacyLeaseSession(args, time.Now())
-	if err != nil {
+	if err := b.AuthorizeAdmin(args); err != nil {
 		return nil, err
 	}
-	lock.Close()
 	if preparesEvidence(args[0]) {
 		if err := rootstate.TraversableDir(ciscratch.Root); err != nil {
 			return nil, err
 		}
-		return startModulePrepare(ctx, args, unit, command)
+		return b.startModulePrepare(ctx, args, unit, command)
 	}
-	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
+	cmd := transientunit.CommandContext(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-	out, stderr := &limitedBuffer{limit: 65536}, &limitedBuffer{limit: 4096}
+	out, stderr := b.NewOutput(65536), b.NewOutput(4096)
 	cmd.Stdout, cmd.Stderr = out, stderr
-	if err := cmd.Run(); err != nil || out.truncated || stderr.truncated {
+	if err := cmd.Run(); err != nil || out.Truncated() || stderr.Truncated() {
 		return nil, errors.Join(fmt.Errorf("integration %s outcome UNKNOWN; inspect unit %s and executor status before any retry: %.4096s", args[0], unit, stderr.Bytes()), err)
 	}
 	if !json.Valid(out.Bytes()) {
@@ -179,8 +177,8 @@ func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// RunIntegrationAdminWorker runs inside the fixed unit above as root.
-func RunIntegrationAdminWorker(args []string) ([]byte, error) {
+// RunWorker runs inside the fixed unit above as root.
+func (b Broker) RunWorker(args []string, runExecutor func(context.Context, []string) ([]byte, error)) ([]byte, error) {
 	if os.Geteuid() != 0 || len(args) == 0 {
 		return nil, executor.Hold(failure.PolicyDenied, "ADMIN_WORKER_INPUT_INVALID", "rootbroker.RunIntegrationAdminWorker", "integration worker requires root and action", nil)
 	}
@@ -212,7 +210,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 	defer cancel()
 	switch args[0] {
 	case "integration-test-prepare", "release-build-prepare":
-		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
+		if len(args) != 4 || !b.ValidRepository(args[1]) || !b.ValidHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.Hold(failure.PolicyDenied, "MODULE_PREPARE_INPUT_INVALID", "rootbroker.RunIntegrationAdminWorker", "module preparation arguments invalid", nil)
 		}
 		bootstrap := distributedgate.ModuleTestBootstrap(args[1], args[2], args[3])
@@ -233,7 +231,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		}
 		return json.Marshal(m)
 	case "integration-ci-prepare":
-		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
+		if len(args) != 4 || !b.ValidRepository(args[1]) || !b.ValidHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.Hold(failure.PolicyDenied, "CI_PREPARE_INPUT_INVALID", "rootbroker.RunIntegrationAdminWorker", "CI preparation arguments invalid", nil)
 		}
 		token, err := os.ReadFile(cievidence.TokenPath)
@@ -270,7 +268,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		}
 		return json.Marshal(m)
 	case "integration-distributed-prepare":
-		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
+		if len(args) != 4 || !b.ValidRepository(args[1]) || !b.ValidHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.ErrHold
 		}
 		m, e := distributedgate.Prepare(ctx, args[1], args[2], args[3], runExecutor)
@@ -279,7 +277,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		}
 		return json.Marshal(m)
 	case "integration-gitverse-prepare":
-		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
+		if len(args) != 4 || !b.ValidRepository(args[1]) || !b.ValidHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.Hold(failure.PolicyDenied, "GITVERSE_PREPARE_INPUT_INVALID", "rootbroker.RunIntegrationAdminWorker", "GitVerse preparation arguments invalid", nil)
 		}
 		token, err := os.ReadFile(cievidence.GitVerseTokenPath)
@@ -298,17 +296,17 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		}
 		return json.Marshal(m)
 	case "integration-approve":
-		if len(args) != 5 || !safeOwner(args[1]) || !validHex(args[2], 32) || !validHex(args[3], 32) {
+		if len(args) != 5 || !b.SafeOwner(args[1]) || !b.ValidHex(args[2], 32) || !b.ValidHex(args[3], 32) {
 			return nil, executor.Hold(failure.PolicyDenied, "APPROVAL_INPUT_INVALID", "rootbroker.RunIntegrationAdminWorker", "integration approval arguments invalid", nil)
 		}
-		item, err := decodeIntegrationItem(args[4])
+		item, err := b.decodeIntegrationItem(args[4])
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, failure.Context(ctx, "rootbroker.RunIntegrationAdminWorker", 720*time.Second, err)
 			}
 			return nil, err
 		}
-		digest, err := integrationReviewDigest(ctx, item.Request)
+		digest, err := b.integrationReviewDigest(ctx, item.Request)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, failure.Context(ctx, "rootbroker.RunIntegrationAdminWorker", 720*time.Second, err)
@@ -328,7 +326,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 	return nil, executor.Hold(failure.PolicyDenied, "ADMIN_ACTION_UNSUPPORTED", "rootbroker.RunIntegrationAdminWorker", "integration worker action unsupported", nil)
 }
 
-func integrationReviewDigest(ctx context.Context, r integrationqueue.Request) (string, error) {
+func (b Broker) integrationReviewDigest(ctx context.Context, r integrationqueue.Request) (string, error) {
 	if err := integrationqueue.VerifyGitHubImportApproval(ctx, r); err != nil {
 		return "", err
 	}
@@ -359,14 +357,14 @@ func integrationReviewDigest(ctx context.Context, r integrationqueue.Request) (s
 		return nil
 	}
 	ref := func(name string) (string, error) {
-		var b bytes.Buffer
-		if err := git(&limitedBuffer{limit: 128}, "check-ref-format", "refs/heads/"+name); err != nil {
+		var raw bytes.Buffer
+		if err := git(b.NewOutput(128), "check-ref-format", "refs/heads/"+name); err != nil {
 			return "", err
 		}
-		if err := git(&b, "rev-parse", "--verify", "refs/heads/"+name+"^{commit}"); err != nil {
+		if err := git(&raw, "rev-parse", "--verify", "refs/heads/"+name+"^{commit}"); err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(b.String()), nil
+		return strings.TrimSpace(raw.String()), nil
 	}
 	if head, err := ref(r.Branch); err != nil || head != r.Commit {
 		return "", executor.Hold(failure.FencedUnknown, "REVIEW_BRANCH_MOVED", "rootbroker.integrationReviewDigest", "candidate branch moved since admission", err)
@@ -397,7 +395,7 @@ func (b *boundedHash) Write(p []byte) (int, error) {
 	return b.h.Write(p)
 }
 
-type modulePrepareState struct {
+type PrepareState struct {
 	Queue      *heavyqueue.Status `json:"queue,omitempty"`
 	Reason     string             `json:"reason,omitempty"`
 	LogExcerpt string             `json:"log_excerpt,omitempty"`
@@ -413,7 +411,7 @@ type modulePrepareState struct {
 
 // startModulePrepare returns a sealed manifest when one exists; otherwise it
 // schedules the fixed unit once. A second call while it runs reports progress.
-func startModulePrepare(ctx context.Context, args []string, unit string, command []string) ([]byte, error) {
+func (b Broker) startModulePrepare(ctx context.Context, args []string, unit string, command []string) ([]byte, error) {
 	var budget time.Duration
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = max(time.Duration(0), time.Until(deadline))
@@ -432,7 +430,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		purpose = executor.CIEvidencePurpose
 	}
 	if args[0] == "integration-distributed-prepare" {
-		pin, launch, err = executor.CIEvidenceIdentity(DistributedEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
+		pin, launch, err = executor.CIEvidenceIdentity(distributedgate.DistributedEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
 		purpose = executor.CIEvidencePurpose
 	}
 	if args[0] == "integration-gitverse-prepare" {
@@ -442,7 +440,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	if err != nil {
 		return nil, err
 	}
-	out := modulePrepareState{State: "PREPARING", Unit: unit, PermitID: pin.PermitID, LaunchID: launch}
+	out := PrepareState{State: "PREPARING", Unit: unit, PermitID: pin.PermitID, LaunchID: launch}
 	out.Queue, _ = heavyqueue.Host().Lookup("prepare:" + strings.Join([]string{args[0], args[3], args[4], prepareAttempt(args)}, "/"))
 	if out.Queue != nil && out.Queue.State == "QUEUED" {
 		out.State = "QUEUED"
@@ -459,24 +457,24 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		return raw, err
 	}
 	result := systemdsvc.PreparationResult{Dir: executor.AuthorityRoot, Unit: unit}
-	probe := func() (modulePrepareState, bool, error) {
+	probe := func() (PrepareState, bool, error) {
 		child, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(child, "/usr/bin/systemctl", "show", "--no-pager", "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus", unit+".service")
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-		raw := &limitedBuffer{limit: 4096}
+		raw := b.NewOutput(4096)
 		cmd.Stdout = raw
 		runErr := cmd.Run()
 		if child.Err() != nil {
 			return out, false, failure.Context(child, "rootbroker.startModulePrepare.probe", 5*time.Second, runErr)
 		}
-		state, found, err := prepareUnitState(out, prepareAttempt(args), raw.Bytes())
+		state, found, err := ReadPrepareUnit(out, prepareAttempt(args), raw.Bytes())
 		if err != nil || (runErr != nil && found) {
 			return out, false, executor.Hold(failure.Disconnected, "PREPARE_STATUS_UNAVAILABLE", "rootbroker.startModulePrepare.probe", "preparation unit status unavailable; inspect before retry", errors.Join(err, runErr))
 		}
 		return state, found, nil
 	}
-	finish := func(state modulePrepareState) ([]byte, error) {
+	finish := func(state PrepareState) ([]byte, error) {
 		// The worker may have sealed the manifest between our first read and show.
 		if state.State == "FAILED" {
 			if c, m, err := executor.OpenPermit(pin.PermitID); err == nil {
@@ -507,9 +505,9 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	if previous, err := result.Load(); previous != nil || err != nil {
 		return previous, err
 	}
-	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
+	cmd := transientunit.CommandContext(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-	stderr := &limitedBuffer{limit: 4096}
+	stderr := b.NewOutput(4096)
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if strings.Contains(string(stderr.Bytes()), "already") {
@@ -532,6 +530,12 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	return json.Marshal(out)
 }
 
+func adminUnit(args []string) string {
+	raw, _ := json.Marshal(args)
+	sum := sha256.Sum256(raw)
+	return "mcpshka-integration-admin-" + hex.EncodeToString(sum[:16])
+}
+
 // earlierAttemptUnits names the retained units of attempts before this one.
 func earlierAttemptUnits(args []string) []string {
 	n, _ := strconv.Atoi(prepareAttempt(args))
@@ -541,8 +545,7 @@ func earlierAttemptUnits(args []string) []string {
 		if k > 1 {
 			prev = append(prev, strconv.Itoa(k))
 		}
-		raw, _ := json.Marshal(prev)
-		units = append(units, "mcpshka-integration-admin-"+shaHex(raw)[:32]+".service")
+		units = append(units, adminUnit(prev)+".service")
 	}
 	return units
 }
@@ -554,7 +557,7 @@ func resetEarlierAttempts(ctx context.Context, args []string) {
 	systemdsvc.ResetFailedPreparations(ctx, earlierAttemptUnits(args)...)
 }
 
-func preparationLog(ctx context.Context, state modulePrepareState, read func(context.Context, string) (string, error)) modulePrepareState {
+func preparationLog(ctx context.Context, state PrepareState, read func(context.Context, string) (string, error)) PrepareState {
 	if state.State != "FAILED" {
 		return state
 	}
@@ -570,7 +573,7 @@ func preparationLog(ctx context.Context, state modulePrepareState, read func(con
 	return state
 }
 
-func failedPreparation(out modulePrepareState, attempt string) modulePrepareState {
+func failedPreparation(out PrepareState, attempt string) PrepareState {
 	out.State = "FAILED"
 	n, _ := strconv.Atoi(attempt)
 	out.Reason = "preparation unit exited without a sealed manifest"
@@ -582,7 +585,7 @@ func failedPreparation(out modulePrepareState, attempt string) modulePrepareStat
 	return out
 }
 
-func prepareUnitState(out modulePrepareState, attempt string, raw []byte) (modulePrepareState, bool, error) {
+func ReadPrepareUnit(out PrepareState, attempt string, raw []byte) (PrepareState, bool, error) {
 	props := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		k, v, ok := strings.Cut(line, "=")
@@ -625,5 +628,5 @@ func sealedModulePrepareState(ctx context.Context, c *executor.Controller, m exe
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(modulePrepareState{State: "SEALED", PermitID: m.Pin.PermitID, LaunchID: launch, Manifest: &m, Executor: &s, NextAction: s.NextAction})
+	return json.Marshal(PrepareState{State: "SEALED", PermitID: m.Pin.PermitID, LaunchID: launch, Manifest: &m, Executor: &s, NextAction: s.NextAction})
 }

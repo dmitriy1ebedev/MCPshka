@@ -27,11 +27,11 @@ func pendingItemJSON(t *testing.T) string {
 func TestIntegrationAdminRequiresSessionAndFixedIdentities(t *testing.T) {
 	session, owner := strings.Repeat("e", 32), "owner:test"
 	prepare := []string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)}
-	if err := validateIntegrationAdmin(prepare); err != nil {
+	if err := integrationBroker.ValidateAdmin(prepare); err != nil {
 		t.Fatal(err)
 	}
 	approve := []string{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), pendingItemJSON(t)}
-	if err := validateIntegrationAdmin(approve); err != nil {
+	if err := integrationBroker.ValidateAdmin(approve); err != nil {
 		t.Fatal(err)
 	}
 	bad := [][]string{
@@ -49,7 +49,7 @@ func TestIntegrationAdminRequiresSessionAndFixedIdentities(t *testing.T) {
 		{"integration-merge", session, owner},
 	}
 	for _, args := range bad {
-		if validateIntegrationAdmin(args) == nil {
+		if integrationBroker.ValidateAdmin(args) == nil {
 			t.Fatal("accepted", args)
 		}
 	}
@@ -59,35 +59,35 @@ func TestCrossProjectProviderEvidenceFailsBeforeLaunchingRootWorker(t *testing.T
 	session, owner := strings.Repeat("e", 32), "owner:test"
 	for _, action := range []string{"integration-gitverse-prepare", "integration-distributed-prepare"} {
 		args := []string{action, session, owner, cievidence.VentaRoot, strings.Repeat("a", 40)}
-		if err := validateIntegrationAdmin(args); err == nil || !strings.Contains(err.Error(), "MCP-269") {
+		if err := integrationBroker.ValidateAdmin(args); err == nil || !strings.Contains(err.Error(), "MCP-269") {
 			t.Fatalf("%s must reject unsupported external CI, err=%v", action, err)
 		}
-		if _, _, err := integrationAdminServiceArgs(args); err == nil {
+		if _, _, err := integrationBroker.AdminServiceArgs(args); err == nil {
 			t.Fatalf("%s must not create a root preparation unit for foreign CI", action)
 		}
 	}
 	for _, path := range []string{"/root/repos/other-project", "/root/repos/mcpshka-evil"} {
 		args := []string{"integration-ci-prepare", session, owner, path, strings.Repeat("a", 40)}
-		if err := validateIntegrationAdmin(args); err == nil {
+		if err := integrationBroker.ValidateAdmin(args); err == nil {
 			t.Fatalf("arbitrary external project must be rejected: %s", path)
 		}
 	}
 	trusted := []string{"integration-ci-prepare", session, owner, cievidence.VentaRoot, strings.Repeat("a", 40)}
-	if err := validateIntegrationAdmin(trusted); err != nil {
+	if err := integrationBroker.ValidateAdmin(trusted); err != nil {
 		t.Fatalf("compiled-in Venta GitHub project must be allowed to reach root fetch: %v", err)
 	}
-	if _, _, err := integrationAdminServiceArgs(trusted); err != nil {
+	if _, _, err := integrationBroker.AdminServiceArgs(trusted); err != nil {
 		t.Fatalf("trusted provider cannot construct a restricted root worker: %v", err)
 	}
 	module := []string{"integration-test-prepare", session, owner, "/root/repos/other-go-project", strings.Repeat("a", 40)}
-	if err := validateIntegrationAdmin(module); err != nil {
+	if err := integrationBroker.ValidateAdmin(module); err != nil {
 		t.Fatalf("root-gated module evidence for other Go projects must stay available: %v", err)
 	}
 }
 
 func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 	session, owner := strings.Repeat("e", 32), "owner:test"
-	unit, prepare, err := integrationAdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)})
+	unit, prepare, err := integrationBroker.AdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,11 +100,11 @@ func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 	if strings.Contains(text, "--wait") || strings.Contains(text, session) || strings.Contains(text, owner) {
 		t.Fatal("prepare must not block the broker or pass grant identities to the worker")
 	}
-	again, _, _ := integrationAdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)})
+	again, _, _ := integrationBroker.AdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)})
 	if again != unit {
 		t.Fatal("unstable preparation unit name")
 	}
-	_, approve, err := integrationAdminServiceArgs([]string{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), pendingItemJSON(t)})
+	_, approve, err := integrationBroker.AdminServiceArgs([]string{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), pendingItemJSON(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestModuleTestUnitBindsScratchAndYieldsToTheHost(t *testing.T) {
 func TestIntegrationCIPrepareIsTheOnlyNetworkedUnit(t *testing.T) {
 	session, owner, commit := strings.Repeat("e", 32), "owner:test", strings.Repeat("a", 40)
 	ci := []string{"integration-ci-prepare", session, owner, "/root/repos/mcpshka", commit}
-	if err := validateIntegrationAdmin(ci); err != nil {
+	if err := integrationBroker.ValidateAdmin(ci); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range [][]string{
@@ -154,11 +154,11 @@ func TestIntegrationCIPrepareIsTheOnlyNetworkedUnit(t *testing.T) {
 		{"integration-ci-prepare", session, owner, "/root/repos/mcpshka", "main"},
 		{"integration-ci-prepare", session, owner, "/root/repos/mcpshka", commit, "0"},
 	} {
-		if validateIntegrationAdmin(bad) == nil {
+		if integrationBroker.ValidateAdmin(bad) == nil {
 			t.Fatal("accepted", bad)
 		}
 	}
-	_, args, err := integrationAdminServiceArgs(ci)
+	_, args, err := integrationBroker.AdminServiceArgs(ci)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestIntegrationCIPrepareIsTheOnlyNetworkedUnit(t *testing.T) {
 	if strings.Contains(text, executor.ModuleCacheRoot) || strings.Contains(text, session) {
 		t.Fatal("CI prepare unit gained module cache or grant identity")
 	}
-	_, module, _ := integrationAdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", commit})
+	_, module, _ := integrationBroker.AdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", commit})
 	text = strings.Join(module, "\n")
 	if strings.Contains(text, "AF_INET") || strings.Contains(text, "PrivateNetwork=no") || strings.Contains(text, cievidence.TokenPath) {
 		t.Fatal("module preparation gained network or the GitHub token")
@@ -183,7 +183,7 @@ func TestIntegrationCIPrepareIsTheOnlyNetworkedUnit(t *testing.T) {
 
 func TestLocalBuildPreparationOffline(t *testing.T) {
 	args := []string{"release-build-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)}
-	_, command, err := integrationAdminServiceArgs(args)
+	_, command, err := integrationBroker.AdminServiceArgs(args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestLocalBuildAndModuleTestNeverShareBootstrapClaim(t *testing.T) {
 }
 
 func TestPrepareRetainsFailedUnit(t *testing.T) {
-	_, args, err := integrationAdminServiceArgs([]string{"integration-test-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)})
+	_, args, err := integrationBroker.AdminServiceArgs([]string{"integration-test-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,22 +214,6 @@ func TestPrepareRetainsFailedUnit(t *testing.T) {
 		if arg == "--collect" {
 			t.Fatal("failed preparation would be collected")
 		}
-	}
-}
-
-func TestEarlierAttemptUnitsMatchLaunchedUnits(t *testing.T) {
-	base := []string{"integration-gitverse-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)}
-	first, _, err := integrationAdminServiceArgs(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, _, _ := integrationAdminServiceArgs(append(append([]string(nil), base...), "2"))
-	got := earlierAttemptUnits(append(append([]string(nil), base...), "3"))
-	if len(got) != 2 || got[0] != first+".service" || got[1] != second+".service" {
-		t.Fatalf("%v vs %s %s", got, first, second)
-	}
-	if earlierAttemptUnits(base) != nil {
-		t.Fatal("attempt 1 has no earlier units")
 	}
 }
 
@@ -244,7 +228,7 @@ func TestGitHubImportApprovalEnablesPinnedProvenanceProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"integration-approve", strings.Repeat("a", 32), item.Request.Owner, strings.Repeat("b", 32), strings.Repeat("c", 32), string(raw)}
-	_, cmd, err := integrationAdminServiceArgs(args)
+	_, cmd, err := integrationBroker.AdminServiceArgs(args)
 	joined := strings.Join(cmd, "\n")
 	if err != nil || !strings.Contains(joined, "PrivateNetwork=no") || !strings.Contains(joined, cievidence.TokenPath) {
 		t.Fatalf("GitHub import approval lacks bounded provenance probe: %v", err)

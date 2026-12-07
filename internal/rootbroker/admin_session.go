@@ -363,7 +363,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "force-revoke-lease", "preview-stale-permits", "reconcile-stale-permits":
 		return runAdministrativeLeaseRecovery(ctx, args)
 	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare", "release-build-prepare", "integration-approve":
-		return runIntegrationAdmin(ctx, args)
+		return integrationBroker.RunAdmin(ctx, args)
 	case "abort-tests": // release cancel stops that commit's sealed tests (30.11)
 		return executorabort.Admin(ctx, args, func() (io.Closer, error) { l, _, e := adminLegacyLeaseSession(args, time.Now()); return l, e })
 	case "agent-continue":

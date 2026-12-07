@@ -62,6 +62,7 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/approval/store.go",
 		"internal/deploy/deploy.go",
 		"internal/rootbroker/rootbroker.go",
+		"internal/brokerintegration/admin.go",
 		"internal/hostevents/events.go",
 		"internal/brokerdocker/validate.go",
 		"internal/tools/knowledgetools/local.go",

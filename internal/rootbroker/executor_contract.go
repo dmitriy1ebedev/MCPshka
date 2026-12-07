@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/brokerintegration"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
@@ -50,7 +51,7 @@ func validateExecutor(args []string) error {
 	if len(args) == 3 && args[0] == "candidate-retire" && executorID.MatchString(args[1]) && (args[2] == "" || integrationApprovalID.MatchString(args[2])) {
 		return nil
 	}
-	if len(args) == 3 && (integrationExecutorAction(args[0])) && executorID.MatchString(args[1]) && integrationApprovalID.MatchString(args[2]) {
+	if len(args) == 3 && (brokerintegration.ExecutorAction(args[0])) && executorID.MatchString(args[1]) && integrationApprovalID.MatchString(args[2]) {
 		return nil
 	}
 	if len(args) != 3 || !executorID.MatchString(args[1]) || !executorID.MatchString(args[2]) {
@@ -155,12 +156,12 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.DistributedShardPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
 		return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_PURPOSE_UNSUPPORTED", "rootbroker.runExecutor", "sealed permit purpose unsupported", nil)
 	}
-	if integrationExecutorAction(args[0]) {
+	if brokerintegration.ExecutorAction(args[0]) {
 		a, err := executor.IntegrationApprovalStatus(ctx, args[2])
 		if err != nil || a.TestPin != m.Pin {
 			return nil, executor.Hold(failure.FencedUnknown, "EXECUTOR_APPROVAL_MISMATCH", "rootbroker.runExecutor", "integration approval does not match sealed permit", err)
 		}
-		return runIntegrationAction(ctx, args, a)
+		return integrationBroker.RunAction(ctx, args, a)
 	}
 	if args[0] == "status" {
 		if _, ok := m.Runs[args[2]]; !ok {

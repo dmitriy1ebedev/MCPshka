@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"mcpshka/internal/brokerintegration"
 	"mcpshka/internal/budget"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/recipecontract"
@@ -218,7 +219,7 @@ func recipePreparationState(ctx context.Context, args []string, unit string) (Re
 	if child.Err() != nil || raw.truncated {
 		return out, false, executor.Hold(failure.FencedUnknown, "RECIPE_STATUS_UNVERIFIED", "rootbroker.recipePreparationState", "recipe preparation status unavailable", err)
 	}
-	state, found, parseErr := prepareUnitState(modulePrepareState{State: "PREPARING"}, "1", raw.Bytes())
+	state, found, parseErr := brokerintegration.ReadPrepareUnit(brokerintegration.PrepareState{State: "PREPARING"}, "1", raw.Bytes())
 	if parseErr != nil || (err != nil && found) {
 		return out, false, executor.Hold(failure.FencedUnknown, "RECIPE_STATUS_UNVERIFIED", "rootbroker.recipePreparationState", "recipe preparation status unavailable", errors.Join(err, parseErr))
 	}

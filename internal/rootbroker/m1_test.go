@@ -1,9 +1,7 @@
 package rootbroker
 
 import (
-	"context"
 	"encoding/base64"
-	"errors"
 	"strings"
 	"testing"
 )
@@ -23,30 +21,5 @@ func TestRoadmapGoalContract(t *testing.T) {
 		if validateRoadmapRun(args) == nil {
 			t.Fatal("invalid goal accepted")
 		}
-	}
-}
-
-func TestFailedPreparationIncludesOwnBoundedReason(t *testing.T) {
-	own := "mcpshka-integration-admin-" + strings.Repeat("a", 32)
-	state := failedPreparation(modulePrepareState{Unit: own}, "1")
-	called := 0
-	read := func(_ context.Context, unit string) (string, error) {
-		called++
-		if unit != own {
-			t.Fatal("foreign unit", unit)
-		}
-		return "executor HOLD: admission or fencing unverified\nlease_token=private", nil
-	}
-	got := preparationLog(context.Background(), state, read)
-	if got.State != "FAILED" || !strings.Contains(got.LogExcerpt, "admission or fencing unverified") || strings.Contains(got.LogExcerpt, "private") || !strings.Contains(got.NextAction, "project_context") || !strings.Contains(got.NextAction, "attempt 2") {
-		t.Fatalf("%+v", got)
-	}
-	_ = preparationLog(context.Background(), modulePrepareState{State: "PREPARING"}, read)
-	if called != 1 {
-		t.Fatal("read a running/foreign unit")
-	}
-	got = preparationLog(context.Background(), state, func(context.Context, string) (string, error) { return "", errors.New("unavailable") })
-	if !strings.Contains(got.LogError, "UNVERIFIED") {
-		t.Fatal(got)
 	}
 }

@@ -81,6 +81,7 @@ var components = []Component{
 			"cmd/mcpshka-broker/",
 			"internal/containerterminal/",
 			"internal/rootbroker/",
+			"internal/brokerintegration/",
 			"internal/releaseapply/",
 			"internal/releaseworker/",
 			"internal/upgrader/",
