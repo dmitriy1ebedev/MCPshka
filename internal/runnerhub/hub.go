@@ -640,6 +640,9 @@ func (h *Hub) Fit(needs string) string {
 			if n == "sqlite3" {
 				label = "sqlite3 >= 3.46 with FTS5 and JSON"
 			}
+			if n == "git" {
+				label = "git >= 2.44"
+			}
 			if !needMet(n, r.Caps) && !slices.Contains(lack, label) {
 				lack = append(lack, label)
 			}
