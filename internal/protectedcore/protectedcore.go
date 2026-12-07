@@ -110,6 +110,7 @@ var components = []Component{
 			"internal/executor/",
 			"internal/projectenv/",
 			"internal/gitobjects/",
+			"internal/protectedgit/",
 			"internal/cievidence/",
 			"internal/brokerclient/",
 			"internal/brokerwire/",

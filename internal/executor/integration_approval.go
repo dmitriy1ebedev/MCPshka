@@ -15,6 +15,7 @@ import (
 
 	"mcpshka/internal/cardlane/candidate"
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/protectedgit"
 	"mcpshka/internal/repopath"
 )
 
@@ -285,7 +286,7 @@ func ApproveProtectedIntegration(ctx context.Context, testPermitID string, item 
 	if _, err := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, repo, 0); err != nil {
 		return IntegrationApproval{}, ErrHold
 	}
-	if err := verifyProtectedRepositoryStorage(ctx, repo); err != nil {
+	if err := protectedgit.VerifyStorage(ctx, repo.CommonDir, repo.Device, repo.Inode); err != nil {
 		return IntegrationApproval{}, ErrHold
 	}
 	return c.recordIntegrationApproval(ctx, m, item, repo, review)
@@ -299,7 +300,7 @@ func (c *Controller) integrationApprovalRepository(ctx context.Context, a Integr
 		if _, err := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, a.Repository, 0); err != nil {
 			return RepositoryIdentity{}, ErrHold
 		}
-		if err := verifyProtectedRepositoryStorage(ctx, a.Repository); err != nil {
+		if err := protectedgit.VerifyStorage(ctx, a.Repository.CommonDir, a.Repository.Device, a.Repository.Inode); err != nil {
 			return RepositoryIdentity{}, ErrHold
 		}
 		return a.Repository, nil

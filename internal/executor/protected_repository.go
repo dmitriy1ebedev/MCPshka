@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/protectedgit"
 	"mcpshka/internal/repopath"
 )
 
@@ -49,7 +50,7 @@ func PrepareProtectedRepository(ctx context.Context, id string) (ProtectedReposi
 	if err != nil {
 		return ProtectedRepository{}, err
 	}
-	if err := verifyProtectedRepositoryStorage(ctx, parent); err != nil {
+	if err := protectedgit.VerifyStorage(ctx, parent.CommonDir, parent.Device, parent.Inode); err != nil {
 		return ProtectedRepository{}, err
 	}
 	return c.prepareProtectedRepository(ctx, ProtectedRepositoryRoot, id, 0)
@@ -191,7 +192,7 @@ func inspectProtectedRepository(ctx context.Context, born ProtectedRepository, o
 	if err != nil || repo != born.Repository {
 		return ErrHold
 	}
-	if err := scanProtectedGitTree(ctx, repo.CommonDir, owner, 100000); err != nil {
+	if err := protectedgit.Inspect(ctx, repo.CommonDir, owner, repo.Device, repo.Inode); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(repo.CommonDir)

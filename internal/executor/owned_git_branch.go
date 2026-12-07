@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/protectedgit"
 )
 
 // OwnedGitBranch records an actual root-issued branch birth, not ownership
@@ -59,7 +60,7 @@ func PrepareOwnedGitBranch(ctx context.Context, storeID, id, permitID, branch st
 	owner := CandidateOwner{Pin: m.Pin, LaunchID: s.Result.LaunchID, PermitCommit: m.Source.Commit}
 	var result OwnedGitBranch
 	err = c.withIntegrationLock(ctx, repo, func() error {
-		if err := verifyProtectedRepositoryStorage(ctx, repo); err != nil {
+		if err := protectedgit.VerifyStorage(ctx, repo.CommonDir, repo.Device, repo.Inode); err != nil {
 			return err
 		}
 		return c.WithPermitLock(ctx, owner.Pin, func() error {

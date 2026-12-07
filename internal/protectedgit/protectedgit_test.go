@@ -1,4 +1,4 @@
-package executor
+package protectedgit
 
 import (
 	"context"
@@ -52,7 +52,7 @@ func TestProtectedGitTreeRejectsUnprotectedEntries(t *testing.T) {
 			case "budget":
 				limit = 1
 			}
-			if err := scanProtectedGitTree(context.Background(), root, uid, limit); !errors.Is(err, ErrHold) {
+			if err := ScanTree(context.Background(), root, uid, limit); !errors.Is(err, ErrHold) {
 				t.Fatalf("unsafe %s admitted: %v", kind, err)
 			}
 		})
@@ -71,18 +71,18 @@ func TestProtectedGitTreeChecksEveryDescendantAndCancellation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "data"), []byte("data"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := scanProtectedGitTree(context.Background(), root, uint32(os.Geteuid()), 100); err != nil {
+	if err := ScanTree(context.Background(), root, uint32(os.Geteuid()), 100); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(filepath.Join(path, "data"), 0660); err != nil {
 		t.Fatal(err)
 	}
-	if err := scanProtectedGitTree(context.Background(), root, uint32(os.Geteuid()), 100); !errors.Is(err, ErrHold) {
+	if err := ScanTree(context.Background(), root, uint32(os.Geteuid()), 100); !errors.Is(err, ErrHold) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := scanProtectedGitTree(ctx, root, uint32(os.Geteuid()), 100); !errors.Is(err, context.Canceled) {
+	if err := ScanTree(ctx, root, uint32(os.Geteuid()), 100); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -96,14 +96,14 @@ func TestProtectedGitTreeDepthAndRootSymlink(t *testing.T) {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := scanProtectedGitTree(context.Background(), root, uint32(os.Geteuid()), 1000); !errors.Is(err, ErrHold) {
+	if err := ScanTree(context.Background(), root, uint32(os.Geteuid()), 1000); !errors.Is(err, ErrHold) {
 		t.Fatalf("depth accepted: %v", err)
 	}
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
 	}
-	if err := scanProtectedGitTree(context.Background(), alias, uint32(os.Geteuid()), 1000); !errors.Is(err, ErrHold) {
+	if err := ScanTree(context.Background(), alias, uint32(os.Geteuid()), 1000); !errors.Is(err, ErrHold) {
 		t.Fatalf("root symlink accepted: %v", err)
 	}
 }
@@ -119,12 +119,42 @@ func TestProtectedGitMetadataDoesNotRevokeInheritedWriter(t *testing.T) {
 	if err := os.Chmod(path, 0400); err != nil {
 		t.Fatal(err)
 	}
-	if err := scanProtectedGitTree(context.Background(), root, uint32(os.Geteuid()), 100); err != nil {
+	if err := ScanTree(context.Background(), root, uint32(os.Geteuid()), 100); err != nil {
 		t.Fatal(err)
 	}
 	// A scan and chmod cannot revoke a descriptor opened by a previous writer.
 	// Admission must additionally establish born-protected storage or fence it.
 	if _, err := writer.Write([]byte("still writable")); err != nil {
 		t.Fatalf("fixture did not retain writer: %v", err)
+	}
+}
+
+func TestInspectReusesOnlySuccess(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "object")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	uid := uint32(os.Geteuid())
+	if err := os.Chmod(file, 0660); err != nil {
+		t.Fatal(err)
+	}
+	if err := Inspect(context.Background(), root, uid, 1, 2); !errors.Is(err, ErrHold) {
+		t.Fatalf("unsafe tree admitted: %v", err)
+	}
+	if err := os.Chmod(file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Inspect(context.Background(), root, uid, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	// A memoized success still honours cancellation.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Inspect(ctx, root, uid, 1, 2); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

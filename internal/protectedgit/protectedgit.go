@@ -1,8 +1,17 @@
-package executor
+// Package protectedgit checks that a protected Git store is root-owned,
+// unwritable by others and free of links before the broker trusts it.
+// Moved out of internal/executor (0.27.0 REFACTOR); Inspect adds a short
+// memo so one maintenance cycle over many integration refs walks the store
+// once, not once per ref (MCP-344: 87 % broker CPU on 21k loose objects).
+package protectedgit
 
 import (
 	"context"
+	"sync"
+	"time"
+
 	"io"
+	"mcpshka/internal/failure"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,13 +19,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// verifyProtectedRepositoryStorage is a prerequisite, not admission authority.
+// ErrHold is the executor HOLD sentinel.
+var ErrHold = failure.ErrHold
+
+// VerifyStorage is a prerequisite, not admission authority.
 // It does not prove that an old writer has no inherited writable descriptors.
 // A caller must also hold a sealed born-protected repository registration and
 // the exact integration generation before treating this as a writer fence.
-func verifyProtectedRepositoryStorage(ctx context.Context, repo RepositoryIdentity) error {
-	if os.Geteuid() != 0 || !filepath.IsAbs(repo.CommonDir) || filepath.Clean(repo.CommonDir) != repo.CommonDir ||
-		!strings.HasPrefix(repo.CommonDir, "/root/repos/") || repo.Device == 0 || repo.Inode == 0 {
+func VerifyStorage(ctx context.Context, commonDir string, device, inode uint64) error {
+	if os.Geteuid() != 0 || !filepath.IsAbs(commonDir) || filepath.Clean(commonDir) != commonDir ||
+		!strings.HasPrefix(commonDir, "/root/repos/") || device == 0 || inode == 0 {
 		return ErrHold
 	}
 	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -28,7 +40,7 @@ func verifyProtectedRepositoryStorage(ctx context.Context, repo RepositoryIdenti
 	if unix.Fstat(fd, &ancestry) != nil || ancestry.Uid != 0 || ancestry.Mode&0022 != 0 {
 		return ErrHold
 	}
-	for _, part := range strings.Split(strings.TrimPrefix(repo.CommonDir, "/"), "/") {
+	for _, part := range strings.Split(strings.TrimPrefix(commonDir, "/"), "/") {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -44,7 +56,7 @@ func verifyProtectedRepositoryStorage(ctx context.Context, repo RepositoryIdenti
 		}
 	}
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || uint64(st.Dev) != repo.Device || st.Ino != repo.Inode {
+	if unix.Fstat(fd, &st) != nil || uint64(st.Dev) != device || st.Ino != inode {
 		return ErrHold
 	}
 	remaining := 100000
@@ -53,7 +65,7 @@ func verifyProtectedRepositoryStorage(ctx context.Context, repo RepositoryIdenti
 
 // The owner argument is private so unprivileged tests can exercise real kernel
 // metadata. The production entry above always requires root ownership.
-func scanProtectedGitTree(ctx context.Context, path string, owner uint32, limit int) error {
+func ScanTree(ctx context.Context, path string, owner uint32, limit int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -124,4 +136,42 @@ func scanProtectedGitFD(ctx context.Context, fd int, owner uint32, device uint64
 			return nil
 		}
 	}
+}
+
+// inspectTTL bounds how long a successful walk of an unchanged store is
+// reused. Only root may change a root-owned 0755 tree, so the memo trusts
+// nobody new; a failed walk is never memoized.
+const inspectTTL = 2 * time.Minute
+
+type inspectKey struct {
+	path          string
+	owner         uint32
+	device, inode uint64
+}
+
+var (
+	inspectMu   sync.Mutex
+	inspectSeen = map[inspectKey]time.Time{}
+)
+
+// Inspect is ScanTree with the full 100k budget, reusing a success of the
+// same store identity for inspectTTL.
+func Inspect(ctx context.Context, path string, owner uint32, device, inode uint64) error {
+	key := inspectKey{path, owner, device, inode}
+	inspectMu.Lock()
+	at, ok := inspectSeen[key]
+	inspectMu.Unlock()
+	if ok && time.Since(at) < inspectTTL {
+		return ctx.Err()
+	}
+	if err := ScanTree(ctx, path, owner, 100000); err != nil {
+		return err
+	}
+	inspectMu.Lock()
+	if len(inspectSeen) > 64 {
+		inspectSeen = map[inspectKey]time.Time{}
+	}
+	inspectSeen[key] = time.Now()
+	inspectMu.Unlock()
+	return nil
 }
