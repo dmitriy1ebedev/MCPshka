@@ -56,6 +56,10 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"сделай бэкап", "admin"},
 		{"какие лимиты у площадок", "providers_status"},
 		{"открой сайт гитверса и нажми кнопку", "browser_run"},
+		// Audit 07.12: the Drive goal led to knowledge_import_chat.
+		{"загрузить файл на Google Drive", "storage_upload"},
+		{"доставить подписанный ярлык на гугл диск", "storage_upload"},
+		{"скопировать бинарный файл между worktree", "fs_copy"},
 	}
 	miss := 0
 	for _, g := range goals {
