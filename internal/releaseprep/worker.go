@@ -364,12 +364,38 @@ func scanRegular(path string, limit int64, owner uint32, private bool, consume f
 	return nil
 }
 func writeVerified(root *os.Root, name string, raw []byte, mode os.FileMode) error {
+	e := writeVerifiedOnce(root, name, raw, mode)
+	if errors.Is(e, errStaleStaging) {
+		// A leftover of an earlier attempt at the same version (another build,
+		// a root-owned plan): set it aside, never overwrite it in place, and
+		// stage afresh (0.27.0 R-3; 07.12 it stopped 0.26.0 for hours).
+		if root.Rename(name, fmt.Sprintf("%s.stale-%d", name, time.Now().UnixNano())) != nil {
+			return invalid("stale staging file could not be set aside")
+		}
+		e = writeVerifiedOnce(root, name, raw, mode)
+	}
+	return e
+}
+
+// errStaleStaging marks a private regular leftover whose bytes, owner or
+// mode differ: safe to rename aside, unlike links, which stay refused.
+var errStaleStaging = errors.New("stale staging file")
+
+func writeVerifiedOnce(root *os.Root, name string, raw []byte, mode os.FileMode) error {
 	if filepath.Base(name) != name {
 		return invalid("invalid staging filename")
 	}
 	f, e := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if errors.Is(e, os.ErrExist) {
 		f, e = root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if errors.Is(e, os.ErrPermission) {
+			// Unreadable leftover (root-owned plan of an earlier attempt).
+			if st, le := root.Lstat(name); le == nil && st.Mode().IsRegular() {
+				if s, ok := st.Sys().(*syscall.Stat_t); ok && s.Nlink == 1 {
+					return errStaleStaging
+				}
+			}
+		}
 		if e != nil {
 			return invalid("cannot open existing staging file")
 		}
@@ -379,14 +405,20 @@ func writeVerified(root *os.Root, name string, raw []byte, mode os.FileMode) err
 			return invalid("cannot stat existing staging file")
 		}
 		s, ok := before.Sys().(*syscall.Stat_t)
-		if !ok || !before.Mode().IsRegular() || s.Nlink != 1 || s.Uid != uint32(os.Geteuid()) || before.Mode().Perm()&0077 != 0 || before.Size() != int64(len(raw)) {
-			return invalid("invalid staging file type, link count, ownership, permissions, or size")
+		if !ok || !before.Mode().IsRegular() || s.Nlink != 1 {
+			return invalid("invalid staging file type or link count")
+		}
+		if s.Uid != uint32(os.Geteuid()) || before.Mode().Perm()&0077 != 0 || before.Size() != int64(len(raw)) {
+			return errStaleStaging
 		}
 		data, e := io.ReadAll(io.LimitReader(f, int64(len(raw))+1))
 		after, aerr := f.Stat()
 		named, nerr := root.Lstat(name)
-		if e != nil || aerr != nil || nerr != nil || !sameFile(before, after) || !sameFile(after, named) || !bytes.Equal(data, raw) {
-			return invalid("existing staging file changed or content mismatch")
+		if e != nil || aerr != nil || nerr != nil || !sameFile(before, after) || !sameFile(after, named) {
+			return invalid("existing staging file changed while read")
+		}
+		if !bytes.Equal(data, raw) {
+			return errStaleStaging
 		}
 		return f.Chmod(mode)
 	}

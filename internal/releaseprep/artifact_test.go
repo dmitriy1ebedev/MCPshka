@@ -161,9 +161,22 @@ func TestStagingResumesOnlyIdenticalPrivateFilesWithoutFollowingAliases(t *testi
 			t.Fatal(e)
 		}
 	}
-	if e := writeVerified(root, "candidate", []byte("evil"), 0700); e == nil {
-		t.Fatal("different image overwrote candidate")
+	if e := writeVerified(root, "candidate", []byte("other"), 0700); e != nil {
+		t.Fatal(e)
 	}
+	stale, _ := filepath.Glob(filepath.Join(dir, "candidate.stale-*"))
+	if b, _ := os.ReadFile(filepath.Join(dir, "candidate")); len(stale) != 1 || string(b) != "other" {
+		t.Fatalf("leftover not set aside: %v %q", stale, b)
+	}
+	if b, _ := os.ReadFile(stale[0]); string(b) != "good" {
+		t.Fatal("different image overwrote the leftover in place")
+	}
+	os.Remove(stale[0])
+	if e := writeVerified(root, "candidate", []byte("good"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	stale, _ = filepath.Glob(filepath.Join(dir, "candidate.stale-*"))
+	os.Remove(stale[0])
 	outside := filepath.Join(t.TempDir(), "outside")
 	os.WriteFile(outside, []byte("keep"), 0600)
 	os.Symlink(outside, filepath.Join(dir, "alias"))
@@ -175,8 +188,11 @@ func TestStagingResumesOnlyIdenticalPrivateFilesWithoutFollowingAliases(t *testi
 		t.Fatal("hardlink accepted")
 	}
 	os.Chmod(filepath.Join(dir, "candidate"), 0644)
-	if e := writeVerified(root, "candidate", []byte("good"), 0700); e == nil {
-		t.Fatal("public candidate accepted on resume")
+	if e := writeVerified(root, "candidate", []byte("good"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if st, _ := os.Stat(filepath.Join(dir, "candidate")); st.Mode().Perm() != 0700 {
+		t.Fatal("public candidate reused on resume")
 	}
 	st, _ := os.Stat(outside)
 	if st.Mode().Perm() != 0600 {
