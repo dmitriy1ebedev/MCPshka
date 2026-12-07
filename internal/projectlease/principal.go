@@ -31,6 +31,33 @@ func (s *Service) Worktree(path string) (string, error) {
 	return "", failure.Rejected("PROJECT_SCOPE_REQUIRED", "projectlease.Worktree", "writes outside a project require the host broker and Face ID", err)
 }
 
+// HeldByPrincipal returns the lease this caller already holds on path, e.g.
+// the one fs_write took implicitly. Audit 07.12: the same agent's explicit
+// project_lease_acquire got LEASE_BUSY naming itself as the holder (A-7).
+func (s *Service) HeldByPrincipal(path, principal string) (AcquireResult, bool) {
+	if principal == "" {
+		return AcquireResult{}, false
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return AcquireResult{}, false
+	}
+	current, err := s.readRecord(s.leasePath(root))
+	if err != nil || current.Principal != principal || current.Token == "" || !recoverableInteractive(current, root) {
+		return AcquireResult{}, false
+	}
+	return AcquireResult{Status: publicStatus(current), Token: current.Token, AlreadyHeld: true}, true
+}
+
+// HeldByCaller is HeldByPrincipal for the authenticated MCP caller of ctx.
+func (s *Service) HeldByCaller(ctx context.Context, path string) (AcquireResult, bool) {
+	principal, err := authn.ProjectPrincipal(ctx)
+	if err != nil {
+		return AcquireResult{}, false
+	}
+	return s.HeldByPrincipal(path, principal)
+}
+
 func (s *Service) principalToken(root, principal string) (string, error) {
 	if s.database == nil || s.stateErr != nil {
 		return "", errors.New("tracked interactive holder and SQLite authority required: HOLD")

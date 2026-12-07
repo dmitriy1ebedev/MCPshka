@@ -117,6 +117,9 @@ func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, er
 }
 
 func RecallWith(ctx context.Context, open Opener, q Query) (RecallResult, error) {
+	if q.Text == "" {
+		q.Text = q.QueryAlias
+	}
 	s, err := open()
 	if err != nil {
 		return RecallResult{}, err

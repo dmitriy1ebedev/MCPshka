@@ -76,6 +76,9 @@ type Status struct {
 type AcquireResult struct {
 	Status Status `json:"status"`
 	Token  string `json:"token"`
+	// AlreadyHeld: the caller held this lease already (implicitly via
+	// fs_write or an earlier acquire); the same token is returned.
+	AlreadyHeld bool `json:"already_held,omitempty"`
 }
 
 type ReleaseResult struct {

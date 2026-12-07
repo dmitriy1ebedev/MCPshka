@@ -12,12 +12,20 @@ type NextCall struct {
 
 const nextCallNote = "tool_resolve only finds tools and executes nothing. Make this call now: replace each <type> placeholder with a real value; a refusal names its next_safe_action — do that, do not answer with a plan."
 
+// lexicalNote: a word match is a guess, not an order — on «Google Drive» the
+// top lexical hit was knowledge_import_chat (audit 07.12, A-2).
+const lexicalNote = "Word match only, not a verified route: call it only if this tool's description does what your goal needs; otherwise take the next candidate or tool_resolve with a more exact goal."
+
 func nextCall(c CapabilityCandidate) *NextCall {
 	args := SkeletonArgs(c.InputSchema)
 	if args == nil {
 		args = map[string]any{}
 	}
-	return &NextCall{Tool: "tool_invoke", Arguments: map[string]any{"name": c.Name, "arguments": args}, Note: nextCallNote}
+	note := nextCallNote
+	if c.Confidence == "lexical" {
+		note = lexicalNote
+	}
+	return &NextCall{Tool: "tool_invoke", Arguments: map[string]any{"name": c.Name, "arguments": args}, Note: note}
 }
 
 // SkeletonArgs fills each required field (at most 12) with "<type>", the

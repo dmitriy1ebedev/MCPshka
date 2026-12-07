@@ -213,7 +213,9 @@ type FSStatInput struct {
 }
 type FSWriteInput struct {
 	Path           string `json:"path" jsonschema:"File within allowed filesystem roots."`
-	ContentBase64  string `json:"content_base64" jsonschema:"Canonical base64 file content, max 64 KiB."`
+	ContentBase64  string `json:"content_base64,omitempty" jsonschema:"Canonical base64 file content, max 64 KiB. Exactly one of content_base64, base64 (fs_read's field, same meaning) or text (UTF-8, no encoding needed)."`
+	Base64         string `json:"base64,omitempty" jsonschema:"Same as content_base64: fs_read returns this name, so its output goes straight in."`
+	Text           string `json:"text,omitempty" jsonschema:"Plain UTF-8 content instead of base64."`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Existing file SHA-256 from fs_read; omit only when creating a new file."`
 	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current tracked interactive lease token; only the exact holder may write under an active lease."`
 	Append         bool   `json:"append,omitempty" jsonschema:"Add the content to the end of the existing file (expected_sha256 required; result up to 4 MiB): write a large file in 64 KiB chunks."`
@@ -319,6 +321,9 @@ type ProjectTestResult struct {
 	Plan project.TestPlan "json:\"plan\""
 	Job  jobs.Snapshot    "json:\"job\""
 	Next *failure.Action  `json:"next,omitempty"`
+	// TestVerdict PASS_WITH_SKIPS: exit 0 but Skipped tests did not run.
+	TestVerdict string `json:"test_verdict,omitempty"`
+	Skipped     int    `json:"skipped,omitempty"`
 }
 
 type ProjectCommitResult struct {

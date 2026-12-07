@@ -95,14 +95,16 @@ type Hit struct {
 }
 
 type Query struct {
-	Text    string     `json:"text" jsonschema:"Plain words, e.g. «как чинили OOM torrserver»."`
-	Project string     `json:"project,omitempty"`
-	Kind    string     `json:"kind,omitempty" jsonschema:"Only this kind: problem (incidents), preference (how the owner works), decision, lesson, fact, note."`
-	Tag     string     `json:"tag,omitempty" jsonschema:"Only records with this tag, e.g. a device or an artifact name."`
-	Limit   int        `json:"limit,omitempty" jsonschema:"Search: 1-20, default 5. Inbox: up to 50, subject to response budget."`
-	AsOf    *time.Time `json:"as_of,omitempty" jsonschema:"Answer as of this time: superseded facts valid then are returned."`
-	ID      string     `json:"id,omitempty" jsonschema:"Inspect one record by id (any age) with its questions instead of searching; text may be empty."`
-	Due     bool       `json:"due,omitempty" jsonschema:"List reminders whose time has come instead of searching."`
+	Text string `json:"text" jsonschema:"Plain words, e.g. «как чинили OOM torrserver»."`
+	// QueryAlias: agents guess "query" first (audit 07.12); same as text.
+	QueryAlias string     `json:"query,omitempty" jsonschema:"Same as text (alias)."`
+	Project    string     `json:"project,omitempty"`
+	Kind       string     `json:"kind,omitempty" jsonschema:"Only this kind: problem (incidents), preference (how the owner works), decision, lesson, fact, note."`
+	Tag        string     `json:"tag,omitempty" jsonschema:"Only records with this tag, e.g. a device or an artifact name."`
+	Limit      int        `json:"limit,omitempty" jsonschema:"Search: 1-20, default 5. Inbox: up to 50, subject to response budget."`
+	AsOf       *time.Time `json:"as_of,omitempty" jsonschema:"Answer as of this time: superseded facts valid then are returned."`
+	ID         string     `json:"id,omitempty" jsonschema:"Inspect one record by id (any age) with its questions instead of searching; text may be empty."`
+	Due        bool       `json:"due,omitempty" jsonschema:"List reminders whose time has come instead of searching."`
 	// WithoutQuestions lists current records with no questions yet, so any
 	// AI can fill them with memory_write question_sets (0.11.3 item 2).
 	Inbox               bool    `json:"inbox,omitempty" jsonschema:"Next pending chat-archive chunks to distil (text may be empty); each says how: memory_write records with source=<chunk id>, or inbox_skip."`

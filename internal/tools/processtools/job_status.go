@@ -24,6 +24,11 @@ type JobWaitResult struct {
 	// Next is set while the job is not finished: an explicit instruction to
 	// keep waiting instead of ending the turn on a progress report.
 	Next string `json:"next,omitempty"`
+	// Waiting says why a running job is silent: queue place, external runner, quiet process.
+	Waiting string `json:"waiting,omitempty"`
+	// TestVerdict PASS_WITH_SKIPS: exit 0 but Skipped tests did not run — not fully green.
+	TestVerdict string `json:"test_verdict,omitempty"`
+	Skipped     int    `json:"skipped,omitempty"`
 }
 
 // JobStatusView presents the public, compact job status while keeping verbose

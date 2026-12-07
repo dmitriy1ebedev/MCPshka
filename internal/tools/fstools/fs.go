@@ -121,9 +121,12 @@ func Register(add func(tooldef.Def), d Deps) {
 
 	add(tooldef.New(&mcp.Tool{
 		Name:        "fs_write",
-		Description: "Create or SHA-pinned atomic replacement of a regular file within allowed roots; missing parent folders (up to 8) are created. Accepts base64 data up to 64 KiB; append=true adds it to the end (files up to 4 MiB in chunks). Refuses symlink destination or stale file. No delete or chmod.",
+		Description: "Create or SHA-pinned atomic replacement of a regular file within allowed roots; missing parent folders (up to 8) are created. Content: content_base64, or base64 (fs_read's field name), or plain UTF-8 text, up to 64 KiB; append=true adds it to the end (files up to 4 MiB in chunks). Refuses symlink destination or stale file. No delete or chmod.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSWriteInput) (*mcp.CallToolResult, filesystem.AtomicWriteResult, error) {
+		if err := in.Normalize(); err != nil {
+			return nil, filesystem.AtomicWriteResult{}, err
+		}
 		payload := struct {
 			Path, ContentBase64, ExpectedSHA256, LeaseTokenSHA256 string
 			Append                                                bool
