@@ -5,7 +5,6 @@ import (
 )
 
 func registerProjectTools(registry *toolRegistry, d *serverDeps) {
-	registerProjectCreate(registry, d.profiles)
 	write := d.leases.ProjectWrite(d.manager, d.pipelines.Guard)
 	projectops.RegisterCommit(registry.install, registry.store, d.git, d.leases, write)
 	projectops.RegisterWorktree(registry.install, registry.store, d.git, d.leases)

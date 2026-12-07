@@ -21,7 +21,7 @@ var Groups = map[string]struct {
 // through agent_task.
 var Retired = map[string]string{
 	"codex_queue": "agent_task", "cloud_task": "agent_task", "codex_intent": "agent_task",
-	"release_apply_status": "ship", "release_prepare": "ship", "release_status": "ship", "task_plan": "tool_resolve",
+	"release_apply_status": "ship", "release_prepare": "ship", "search_start": "fs_read", "search_more": "fs_read", "list_searches": "fs_read", "search_stop": "fs_read", "integration_import_github_main": "integration_ship", "release_status": "ship", "task_plan": "tool_resolve",
 	"fs_read_many": "fs_read", "idempotency_status": "mutation_probe",
 	"knowledge_read": "memory_recall", "project_detect": "project_context",
 	"storage_oauth_app_set": "storage_connect", "storage_auth_accept": "storage_connect", "storage_rename": "storage_move",

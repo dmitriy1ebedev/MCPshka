@@ -8,7 +8,7 @@ package toolcontract
 var openWorldTools = map[string]bool{
 	"agent_task": true, "browser_run": true, "browser_screenshot": true,
 	"forge_ci": true, "git_provider_change": true, "git_provider_push": true,
-	"integration_import_github_main": true, "integration_publish_main": true, "integration_ship": true, "runner_task": true, "storage_backup": true, "storage_connect": true,
+	"integration_publish_main": true, "integration_ship": true, "runner_task": true, "storage_backup": true, "storage_connect": true,
 	"storage_upload": true, "storage_download": true, "storage_move": true, "storage_mkdir": true, "storage_trash": true,
 	"knowledge_import_chat": true,
 }

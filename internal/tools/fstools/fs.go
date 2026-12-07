@@ -21,7 +21,6 @@ import (
 func Register(add func(tooldef.Def), d Deps) {
 	registerPDF(add, d)
 	registerOperations(add, d)
-	registerSearch(add, d)
 	files := d.Files
 	artifactManager := d.Artifacts
 	leases := d.Leases
