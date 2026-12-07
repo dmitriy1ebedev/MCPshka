@@ -185,8 +185,6 @@ var Contracts = map[string]mutationContract{
 	"project_lease_heartbeat":           contract("project_lease_status", "project_lease_release", "idempotency_key"),
 	"project_deploy":                    contract("project_deploy_status", "project_deploy", "idempotency_key"),
 	"broker_install":                    contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
-	"docker_terminal_open":              contract("docker_terminal_status", "APPROVAL_REQUIRED", "idempotency_key"),
-	"docker_terminal_io":                contract("docker_terminal_status", "bounded_expiry", "idempotency_key"),
 	"service_user_migrate":              contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"project_artifact_cleanup":          contract("git_status", "project_artifact_cleanup", "idempotency_key"),
 	"project_cleanup_candidates":        contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),

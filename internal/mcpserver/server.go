@@ -142,7 +142,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerAgentTools(registry, manager)
 	gitunlock.Register(registry.install, registry.store, manager, leases)
 	registerRescueTools(registry)
-	registerDockerTerminalTools(registry)
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
 	integrations := c.integrations

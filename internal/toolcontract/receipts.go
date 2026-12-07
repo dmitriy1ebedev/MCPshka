@@ -183,16 +183,13 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 	return out, nil
 }
 
-func RequestMutationApproval(store *approval.Store, tool string, normalized map[string]any, terminal bool, owner string) (approval.Request, error) {
+func RequestMutationApproval(store *approval.Store, tool string, normalized map[string]any) (approval.Request, error) {
 	c := Contracts[tool]
 	payload := make(map[string]any, len(normalized))
 	for k, v := range normalized {
 		if k != "contract_approval_token" {
 			payload[k] = v
 		}
-	}
-	if terminal {
-		payload["_terminal_owner"] = owner
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) > 32768 {

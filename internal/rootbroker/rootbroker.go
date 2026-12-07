@@ -14,7 +14,6 @@ import (
 	"mcpshka/internal/diagobserver"
 	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/dockersmoke"
-	"mcpshka/internal/dockerterminal"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/hostboot"
 	"mcpshka/internal/hostclean"
@@ -46,7 +45,6 @@ type Config struct {
 	DockerRead      []string `json:"docker_read"`
 	DockerRestart   []string `json:"docker_restart"`
 	DockerMutation  []string `json:"docker_mutation"`
-	DockerTerminal  []string `json:"docker_terminal"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -78,7 +76,6 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 	dockerNames := append(append(append([]string{}, cfg.DockerRead...), cfg.DockerRestart...), cfg.DockerMutation...)
-	dockerNames = append(dockerNames, cfg.DockerTerminal...)
 	for _, name := range dockerNames {
 		if !validContainer(name) {
 			return Config{}, fmt.Errorf("invalid docker container %q", name)
@@ -119,9 +116,6 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	}
 	if family == "cleanup" {
 		return hostclean.Dispatch(ctx, hostclean.Exec, args)
-	}
-	if family == "docker-terminal" {
-		return dockerterminal.Run(ctx, cfg.DockerTerminal, args)
 	}
 	if family == "executor" {
 		return runExecutor(ctx, args)
@@ -328,7 +322,6 @@ func ConfigPathFromEnv() string {
 
 // Families in their own packages check their root-owned helpers this way.
 func init() {
-	dockerterminal.RootOwned = validateRootOwnedExecutable
 	dockersmoke.RootOwned = validateRootOwnedExecutable
 	agentlogin.RootOwnedTool = validateRootOwnedTool
 	rootledgerreap.RootOwned = validateRootOwnedExecutable

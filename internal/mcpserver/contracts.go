@@ -195,12 +195,7 @@ func registerContractTools(r *toolRegistry) {
 				return nil, approval.Request{}, err
 			}
 		}
-		terminal := isDockerTerminal(in.Tool)
-		owner := ""
-		if terminal {
-			owner = uploadOwner(ctx)
-		}
-		out, err := toolcontract.RequestMutationApproval(r.approvals, in.Tool, normalized, terminal, owner)
+		out, err := toolcontract.RequestMutationApproval(r.approvals, in.Tool, normalized)
 		return nil, out, err
 	})
 }
@@ -228,7 +223,7 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 	if strings.HasPrefix(name, "storage_") || strings.HasPrefix(name, "backup_") || name == "knowledge_import_chat" || name == "memory_archive" {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
-	if toolcontract.SessionTool(name) || isDockerTerminal(name) {
+	if toolcontract.SessionTool(name) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
 	if exclusiveYield(name, input) || isRecoveryCompat(name, input) || isIntegrationMutation(name, input) {

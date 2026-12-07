@@ -40,8 +40,6 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 			args["owner"] = in["owner"]
 			args["repo"] = in["repo"]
 		}
-	case "cloud_task_status":
-		args["id"] = in["id"]
 	case "diag_investigation_status":
 		id, _ := in["id"].(string)
 		if !before && id == "" {
@@ -156,32 +154,6 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 		} else {
 			args["id"] = in["id"]
 		}
-	case "codex_intent_status":
-		args["id"] = in["id"]
-	case "codex_task_status":
-		args["session_id"] = in["session_id"]
-		if name == "codex_task_submit" {
-			if key, ok := in["idempotency_key"].(string); ok {
-				sum := sha256.Sum256([]byte(key))
-				args["request_id"] = hex.EncodeToString(sum[:16])
-			}
-		}
-		if id, ok := in["queue_id"].(string); ok && id != "" {
-			args["queue_id"] = id
-		}
-		if !before {
-			for _, field := range []string{"queue_id", "turn_id"} {
-				if id, ok := out[field].(string); ok && id != "" {
-					args[field] = id
-				}
-			}
-		}
-	case "docker_terminal_status":
-		args["id"] = in["id"]
-		args["container"] = in["container"]
-		if !before && name == "docker_terminal_open" {
-			args["id"] = out["id"]
-		}
 	case "state_backup_status":
 		id, _ := in["backup_id"].(string)
 		if id == "" && !before {
@@ -269,12 +241,6 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 		args["path"] = in["path"]
 		if before && in["source"] != nil {
 			args["source"] = in["source"]
-		}
-	case "codex_session_creation_status":
-		args["admin_session_id"] = in["admin_session_id"]
-		args["creation_key"] = in["creation_key"]
-		if in["load_key"] != nil {
-			args["load_key"] = in["load_key"]
 		}
 	case "issue_get":
 		// Without the card id every issue_update/accept/dispatch was held
