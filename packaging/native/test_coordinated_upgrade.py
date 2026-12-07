@@ -65,10 +65,23 @@ class PairedUpgradeTests(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     m.validate(d)
 
-    def test_legacy_tunnel_dependency_holds_before_release(self):
-        with mock.patch.object(m, "command", return_value=b"system.slice mcpshka.service\n"):
-            with self.assertRaisesRegex(ValueError, "install the updated tunnel unit"):
+    def test_legacy_tunnel_dependency_is_decoupled_by_dropin(self):
+        with tempfile.TemporaryDirectory() as name:
+            dropin = Path(name) / "mcpshka-tunnel.service.d" / "50-mcpshka-independent.conf"
+            calls = []
+            def fixed(*args):
+                calls.append(args)
+                return b"" if any(a == "daemon-reload" for a in args) or len(calls) > 2 else b"system.slice mcpshka.service\n"
+            with mock.patch.object(m, "TUNNEL_DROPIN", dropin), mock.patch.object(m, "command", side_effect=fixed):
                 m.require_independent_tunnel()
+            self.assertIn(b"Requires=\n", dropin.read_bytes())
+
+    def test_tunnel_still_coupled_after_dropin_holds(self):
+        with tempfile.TemporaryDirectory() as name:
+            dropin = Path(name) / "d" / "x.conf"
+            with mock.patch.object(m, "TUNNEL_DROPIN", dropin), mock.patch.object(m, "command", return_value=b"system.slice mcpshka.service\n"):
+                with self.assertRaisesRegex(ValueError, "install the updated tunnel unit"):
+                    m.require_independent_tunnel()
 
     def test_read_refuses_symlink(self):
         with tempfile.TemporaryDirectory() as name:
