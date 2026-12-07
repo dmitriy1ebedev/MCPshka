@@ -22,7 +22,6 @@ func TestAgentAdmissionNativeOnlyAtRootBoundary(t *testing.T) {
 	for _, args := range [][]string{
 		{"agent-task", grant.ID, grant.Owner, "0123456789abcdef", "codex", "/root/repos/mcpshka"},
 		{"roadmap-run", grant.ID, grant.Owner, "/root/repos/mcpshka", "1", "1", "agents:codex"},
-		{"cloud-agent-start", grant.ID, grant.Owner, `{"provider":"codex_cloud"}`},
 	} {
 		lock, _, err := adminLegacyLeaseSessionAt(root, args, now)
 		if lock != nil {

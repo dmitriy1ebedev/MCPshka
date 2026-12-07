@@ -62,7 +62,7 @@ func registerStateTools(registry *toolRegistry, m *jobs.Manager, store *idempote
 		out, err := runIdempotent(store, in.IdempotencyKey, "state_backup", in, func() (map[string]any, error) {
 			out, err := stateBackupCall(ctx, "start", id)
 			if err != nil {
-				return nil, codexUnknownError{err}
+				return nil, unknownOutcomeError{err}
 			}
 			return out, nil
 		})
@@ -84,3 +84,9 @@ func registerStateTools(registry *toolRegistry, m *jobs.Manager, store *idempote
 		return nil, out, err
 	})
 }
+
+// unknownOutcomeError marks a root call whose effect is unknown: the caller
+// must reconcile with the same idempotency key, never replay.
+type unknownOutcomeError struct{ error }
+
+func (unknownOutcomeError) UnknownOutcome() bool { return true }

@@ -36,7 +36,6 @@ jobs:
             /usr/bin/tini -s -g -- go test -p 2 -count=1 ./...
       - name: Cloud fan-in contracts and deterministic source identity
         run: |
-          python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
           python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
           python3 -B -m unittest discover -s packaging/moshub -p 'test_*.py'
           go test ./cmd/ci-shard

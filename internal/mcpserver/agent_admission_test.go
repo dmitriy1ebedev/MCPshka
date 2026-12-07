@@ -72,7 +72,6 @@ func TestAgentAdmissionMapsEveryDelegatingTool(t *testing.T) {
 	}{
 		{"agent_task", "/root/repos/diag", []string{"claude"}, map[string]any{"path": "/root/repos/diag", "agent": "claude"}},
 		{"roadmap_run", "/root/repos/diag", []string{"codex", "claude"}, map[string]any{"path": "/root/repos/diag", "allowed_agents": []any{"codex", "claude"}}},
-		{"cloud_agent_task", "/root/repos/mcpshka", []string{"codex_cloud"}, map[string]any{"provider": "codex_cloud"}},
 		{"issue_dispatch", "/root/repos/mcpshka", []string{"codex"}, map[string]any{"agent": "codex"}},
 		{"tool_forge", "/root/repos/mcpshka-forge", []string{"claude"}, map[string]any{"action": "build", "agent": "claude"}},
 	} {

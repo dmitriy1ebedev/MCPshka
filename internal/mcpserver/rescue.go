@@ -91,7 +91,7 @@ func registerRescueTools(r *toolRegistry) {
 		id := hex.EncodeToString(sum[:16])
 		out, err := rescueCall(ctx, "start", in.Mode, id)
 		if err != nil {
-			return nil, nil, codexUnknownError{err}
+			return nil, nil, unknownOutcomeError{err}
 		}
 		return nil, out, nil
 	})

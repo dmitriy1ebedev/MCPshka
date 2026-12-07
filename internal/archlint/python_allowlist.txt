@@ -4,9 +4,6 @@
 internal/officedocs/office.py
 packaging/ci/test_distributed.py
 packaging/ci/test_project_distributed.py
-packaging/cloud/dispatch.py
-packaging/cloud/__init__.py
-packaging/cloud/test_dispatch.py
 packaging/gitverse/snapshot_immutable.py
 packaging/gitverse/test_snapshot_immutable.py
 packaging/__init__.py

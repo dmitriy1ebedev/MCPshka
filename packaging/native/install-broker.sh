@@ -87,7 +87,7 @@ install -o root -g root -m 0755 "$SELF_DEPLOY_SOURCE" "$SELF_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$GUARDED_DEPLOY_SOURCE" "$GUARDED_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/release-probe.py" /usr/local/libexec/mcpshka-release-probe.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-store.py" /usr/local/libexec/mcpshka-state-store.py
-install -o root -g root -m 0755 "$ROOT_DIR/packaging/cloud/dispatch.py" /usr/local/libexec/mcpshka-cloud-agent.py
+rm -f /usr/local/libexec/mcpshka-cloud-agent.py # 0.27.0 R-10: cloud agent removed
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/gitverse/snapshot_immutable.py" /usr/local/libexec/mcpshka-cloud-snapshot.py
 install -o root -g root -m 0755 "$RESCUE_SOURCE" "$RESCUE_TARGET"
 install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"

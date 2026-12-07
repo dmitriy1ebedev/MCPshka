@@ -64,7 +64,6 @@ var Aliases = map[string]string{
 	"agent_task":             "delegate agent codex claude поручить задачу другому агенту",
 	"agent_task_cancel":      "cancel stop agent task отменить остановить задачу агента",
 	"admin":                  "backup state executor stale orphan abandoned permit reconcile",
-	"cloud_task":             "launch cloud codex immutable snapshot задача облачного агента poll cloud task provider status опрос облачного агента",
 	"project_repo_preview":   "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
 	"project_repo_adopt":     "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
 	"diag_release_apply":     "install update DIAG release diag diagd обновить установить диаг",

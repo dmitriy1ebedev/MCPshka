@@ -15,7 +15,6 @@ func TestHeavyWorkersShareSchedulingClass(t *testing.T) {
 		"module-build": moduleTestUnitArgs(id, id),
 		"integration":  integrationUnitArgs(executor.IntegrationLaunch{}),
 		"agent-runner": agentTaskServiceArgs([]string{"agent-task", id, "owner", "0123456789abcdef", "codex", "/root/repos/example"}),
-		"console":      codexSessionServiceArgs(id),
 		"roadmap":      roadmapRunServiceArgs([]string{"roadmap-run", id, "owner", "/root/repos/example", "1", "1"}, id),
 	}
 	for _, action := range []string{"integration-test-prepare", "release-build-prepare", "integration-ci-prepare", "integration-gitverse-prepare"} {

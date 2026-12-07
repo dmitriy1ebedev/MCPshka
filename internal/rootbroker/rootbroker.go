@@ -181,22 +181,6 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			return nil, err
 		}
 		bin = "/usr/bin/systemd-run"
-	case "codex":
-		if err := validateCodexBridge(args); err != nil {
-			return nil, err
-		}
-		if args[0] == "task_submit" {
-			// Serialize native task admission with owner-bound session load/resume.
-			lock, err := openMutationLock(filepath.Join(taskRoot, "codex-admission.lock"))
-			if err != nil {
-				return nil, err
-			}
-			defer lock.Close()
-		}
-		bin = "/usr/local/libexec/mcpshka-broker"
-		if err := validateRootOwnedExecutable(bin); err != nil {
-			return nil, err
-		}
 	case "release-probe":
 		if err := validateReleaseProbe(args); err != nil {
 			return nil, err
@@ -246,7 +230,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	cmd := brokerCommand(child, bin, args...)
-	if family == "codex" || family == "state-backup" || family == "rescue" || family == "release-probe" {
+	if family == "state-backup" || family == "rescue" || family == "release-probe" {
 		// Keep the broker's ProtectHome/PrivateTmp/read-only filesystem intact.
 		// Only pinned short-lived capability clients run in bounded transient units.
 		digest := sha256.Sum256([]byte(family + "\x00" + strings.Join(args, "\x00")))
@@ -259,9 +243,6 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			unit += fmt.Sprintf("-%x", nonce)
 		}
 		argv := []string{"--quiet", "--collect", "--wait", "--pipe", "--unit=" + unit, "--property=Type=exec", "--property=RuntimeMaxSec=30s", "--property=TimeoutStartSec=30s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "/usr/bin/python3", bin, args[0]}
-		if family == "codex" {
-			argv = append(argv[:len(argv)-3], bin, "codex-bridge", args[0])
-		}
 		if family == "rescue" {
 			argv = append(argv, args[1:]...)
 		}
@@ -272,9 +253,6 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			argv = append(argv[:len(argv)-3], "--property=CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=ReadWritePaths=/usr/local/bin", "/usr/bin/python3", "-I", "-S", bin, args[0], args[1])
 		}
 		cmd = brokerCommand(child, "/usr/bin/systemd-run", argv...)
-		if family == "codex" {
-			cmd.Stdin = strings.NewReader(args[1])
-		}
 	}
 	if family == "diag-smoke" || family == "diag-release" {
 		// Only a root-owned, pinned helper may SCHEDULE a durable DIAG job.

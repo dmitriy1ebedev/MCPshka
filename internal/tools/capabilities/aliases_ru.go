@@ -69,7 +69,6 @@ var AliasesRU = map[string]string{
 	"admin":                    "резервная копия бэкап состояния executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
 	"state_status":             "состояние базы mcpshka",
 	"agent_task":               "поручить задачу другому агенту делегировать",
-	"cloud_task":               "запустить задачу облачного агента кодекс снимок опросить статус облачного агента",
 	"agent_task_status":        "статус задачи агента поручения",
 	"agent_task_list":          "список задач агентов поручений история",
 	"task_plan":                "спланировать задачу целиком план шагов несколько действий",

@@ -80,7 +80,6 @@ jobs:
       - name: Validate distributed CI tools and source identity
         shell: bash
         run: |
-          python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
           python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
           go test ./cmd/ci-shard
           go build -o "$RUNNER_TEMP/ci-shard" ./cmd/ci-shard
@@ -137,7 +136,6 @@ jobs:
               : > "$out/checks.log"
               for target in \
                 internal/mcpserver:Fuzz \
-                internal/codexcoord:Fuzz \
                 internal/jobs:Fuzz \
                 internal/roadmapscan:Fuzz; do
                 package=${target%%:*}
@@ -173,7 +171,6 @@ jobs:
           name: mcpshka-cloud-fuzz-corpus
           path: |
             internal/mcpserver/testdata/fuzz
-            internal/codexcoord/testdata/fuzz
             internal/jobs/testdata/fuzz
             internal/roadmapscan/testdata/fuzz
           retention-days: 3

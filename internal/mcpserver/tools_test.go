@@ -53,7 +53,7 @@ func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {
 		"fs_list", "fs_read", "fs_find", "fs_patch",
 		"git_status", "git_diff", "project_profile", "project_run", "project_test", "project_build", "project_verify",
 		"project_deploy", "broker_install", "service_user_migrate", "project_deploy_status", "project_cleanup_candidates",
-		"project_lease_acquire", "project_lease_status", "project_lease_heartbeat", "project_lease_release", "artifact_get", "artifact_upload_begin", "artifact_upload_chunk", "artifact_upload_status", "artifact_upload_finish", "codex_queue", "project_work_yield", "project_work_yield_status", "interaction_recovery_diagnose", "health_snapshot", "mission_status", "self_heal_status",
+		"project_lease_acquire", "project_lease_status", "project_lease_heartbeat", "project_lease_release", "artifact_get", "artifact_upload_begin", "artifact_upload_chunk", "artifact_upload_status", "artifact_upload_finish", "project_work_yield", "project_work_yield_status", "interaction_recovery_diagnose", "health_snapshot", "mission_status", "self_heal_status",
 	} {
 		if !got[name] {
 			t.Fatalf("missing MCP tool %q; got=%v", name, got)

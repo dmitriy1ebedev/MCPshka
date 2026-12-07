@@ -115,14 +115,6 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			probe = "admin_archive_status"
 			in = map[string]any{"session_id": request.SessionID, "scope": request.Scope}
 		}
-		if isCodexSessionCompat(name, in) {
-			request, err := codexSessionCompatRequest(command)
-			if err != nil {
-				return contractEvidence{}, err
-			}
-			probe = "codex_session_creation_status"
-			in = map[string]any{"admin_session_id": request.AdminSessionID, "creation_key": request.CreationKey, "load_key": request.LoadKey}
-		}
 		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "executor-canary" {
 			_, request, err := executorCanaryRequest(command)
 			if err != nil {
