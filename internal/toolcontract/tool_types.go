@@ -307,7 +307,7 @@ type ProjectLeaseReleaseInput struct {
 }
 
 type ProjectTestInput struct {
-	Packages         []string `json:"packages,omitempty" jsonschema:"Optional module-relative Go packages, for example ./internal/jobs."`
+	Packages         []string `json:"packages,omitempty" jsonschema:"Optional module-relative Go packages, for example ./internal/jobs; in a project without go.mod — Python test files, e.g. tests/test_export.py (run = -k filter)."`
 	Run              string   `json:"run,omitempty" jsonschema:"Optional Go test name regular expression."`
 	Path             string   "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64    "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""

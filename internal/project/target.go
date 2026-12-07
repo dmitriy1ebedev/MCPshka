@@ -23,6 +23,9 @@ func (s *Service) PlanTargetedTest(path string, packages []string, run string) (
 	if _, err := regexp.Compile(run); err != nil {
 		return TestPlan{}, fmt.Errorf("invalid run regex: %w", err)
 	}
+	if detected, err := s.Detect(path); err == nil && len(packages) > 0 && !fileExists(filepath.Join(detected.Root, "go.mod")) {
+		return planScriptTests(detected.Root, packages, run)
+	}
 	for _, pkg := range packages {
 		if pkg == "." {
 			continue
