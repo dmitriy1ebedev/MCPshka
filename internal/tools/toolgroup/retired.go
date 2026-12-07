@@ -82,6 +82,17 @@ var Retired = map[string]string{
 	"codex_cloud_observe":             "agent_task",
 }
 
+type internalKey struct{}
+
+// WithInternal marks the server's own steps (release queue, ship): a name
+// retired for clients is still a live group child there (0.26.0/0.27.0 APPLY
+// stalled on «release_apply_status удалён»).
+func WithInternal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, internalKey{}, true)
+}
+
+func Internal(ctx context.Context) bool { return ctx.Value(internalKey{}) != nil }
+
 func RetiredError(name string) error {
 	if replacement := Retired[name]; replacement != "" {
 		if prefix := Groups[replacement].Prefix; prefix != "" {

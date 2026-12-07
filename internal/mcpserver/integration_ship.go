@@ -7,6 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/tools/integration"
+	"mcpshka/internal/tools/toolgroup"
 )
 
 type IntegrationShipInput = integration.IntegrationShipInput
@@ -35,7 +36,7 @@ func (r *toolRegistry) call(ctx context.Context, name string, args map[string]an
 	if run, ok := ctx.Value(shipRunKey{}).(*shipRun); ok {
 		run.step.Store(name)
 	}
-	res, err := r.invoke(ctx, ToolInvokeInput{Name: name, Arguments: args})
+	res, err := r.invoke(toolgroup.WithInternal(ctx), ToolInvokeInput{Name: name, Arguments: args})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -51,7 +52,6 @@ func (r *toolRegistry) call(ctx context.Context, name string, args map[string]an
 	}
 	return out, nil
 }
-
 func (r *toolRegistry) canary(ctx context.Context, workdir, action, permit, launch, key string) (map[string]any, error) {
 	return integration.Canary(ctx, r.call, workdir, action, permit, launch, key)
 }

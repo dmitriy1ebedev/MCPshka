@@ -54,7 +54,7 @@ func (r *toolRegistry) invoke(ctx context.Context, in ToolInvokeInput) (ToolInvo
 	if in.Name == "tool_invoke" {
 		return ToolInvokeResult{}, errors.New("tool_invoke cannot call itself")
 	}
-	if err := toolgroup.RetiredError(in.Name); err != nil {
+	if err := toolgroup.RetiredError(in.Name); err != nil && !toolgroup.Internal(ctx) {
 		return ToolInvokeResult{}, err
 	}
 	invoke := r.lookupTool(in.Name).invoke
