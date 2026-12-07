@@ -440,7 +440,8 @@ func TestProjectRunDeniedStageNamesPipeline(t *testing.T) {
 		Workflows: map[string]projectprofile.Workflow{"package": {Command: "python3", Args: []string{"webos/build_ipk.py"}, TimeoutSeconds: 20, OutputLimitBytes: 4096}}}
 	data, _ := json.Marshal(profile)
 	os.WriteFile(filepath.Join(root, ".mcpshka", "profile.json"), data, 0600)
-	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}, AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true}}
+	// C-8: interpreters are no longer refused by class; the owner's denylist still is.
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{"python3": {}}, AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true}}
 	manager, err := jobs.New(t.TempDir(), p)
 	if err != nil {
 		t.Fatal(err)
@@ -468,7 +469,7 @@ func TestProjectRunDeniedStageNamesPipeline(t *testing.T) {
 			text += tc.Text
 		}
 	}
-	if !res.IsError || !strings.Contains(text, "project_pipeline path="+root+" stages=[package]") || !strings.Contains(text, "not allowed by policy") {
+	if !res.IsError || !strings.Contains(text, "project_pipeline path="+root+" stages=[package]") || !strings.Contains(text, "by policy") {
 		t.Fatalf("want the sealed pipeline route, got %q", text)
 	}
 }
