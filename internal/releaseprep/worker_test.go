@@ -1,8 +1,11 @@
 package releaseprep
 
 import (
-	"mcpshka/internal/policy"
+	"errors"
+	"strings"
 	"testing"
+
+	"mcpshka/internal/policy"
 )
 
 func TestPreparationDoesNotRequireAnInterpreterException(t *testing.T) {
@@ -26,5 +29,24 @@ func TestArtifactDownloadURLBoundary(t *testing.T) {
 		if validateURL(raw) == nil {
 			t.Errorf("accepted download URL %q", raw)
 		}
+	}
+}
+
+func TestArtifactValidationReasons(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		url    string
+		reason string
+	}{
+		{"length", strings.Repeat("x", 8193), "artifact URL exceeds length limit"},
+		{"whitespace", "https://files.oaiusercontent.com/a b", "artifact URL contains whitespace or control characters"},
+		{"host", "https://example.org/file", "artifact URL violates scheme, host, port, userinfo, or fragment policy"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateURL(tt.url)
+			if !errors.Is(err, errInvalid) || !strings.HasSuffix(err.Error(), ": "+tt.reason) {
+				t.Fatalf("got %v, want errInvalid with reason %q", err, tt.reason)
+			}
+		})
 	}
 }
