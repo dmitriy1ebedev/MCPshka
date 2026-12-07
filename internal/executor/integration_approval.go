@@ -184,7 +184,7 @@ func (c *Controller) recordIntegrationApproval(ctx context.Context, m Manifest, 
 		return IntegrationApproval{}, ErrHold
 	}
 	if item.Request.OwnedBranchID != "" {
-		if err := c.validateOwnedBranchBinding(ctx, ProtectedRepositoryRoot, 0, item.Request, repo, m.Pin, s.Result.LaunchID, SystemdFence{}); err != nil {
+		if err := c.ownedGit(SystemdFence{}).ValidateBinding(ctx, item.Request, repo, m.Pin, s.Result.LaunchID); err != nil {
 			return IntegrationApproval{}, ErrHold
 		}
 	}
@@ -199,7 +199,7 @@ func (c *Controller) recordIntegrationApproval(ctx context.Context, m Manifest, 
 	}
 	a := IntegrationApproval{Version: 1, ID: integrationApprovalID(item), Request: item.Request, ExecutionID: item.ExecutionID, Repository: repo, TestPin: m.Pin, Source: *m.Source, LaunchID: s.Result.LaunchID, Identity: s.Result.Identity, Review: review, IssuedAt: time.Now().UTC()}
 	if a.Request.OwnedBranchID != "" {
-		if err := c.reserveOwnedBranchApproval(ctx, a.Request.OwnedBranchID, a.ID); err != nil {
+		if err := c.ownedGit(nil).ReserveApproval(ctx, a.Request.OwnedBranchID, a.ID); err != nil {
 			return IntegrationApproval{}, ErrHold
 		}
 	}
@@ -238,10 +238,10 @@ func (c *Controller) inspectIntegrationApproval(ctx context.Context, item integr
 	// Historical approvals remain inspectable after journaled retirement;
 	// issuance requires live provenance, inspection verifies immutable pins.
 	if a.Request.OwnedBranchID != "" {
-		if err := c.inspectOwnedBranchApproval(ctx, a.Request.OwnedBranchID, a.ID); err != nil {
+		if err := c.ownedGit(nil).InspectApproval(ctx, a.Request.OwnedBranchID, a.ID); err != nil {
 			return IntegrationApproval{}, ErrHold
 		}
-		if _, err := c.ownedBranchApprovalPins(ctx, a.Request, repo, a.TestPin, a.LaunchID); err != nil {
+		if _, err := c.ownedGit(nil).ApprovalPins(ctx, a.Request, repo, a.TestPin, a.LaunchID); err != nil {
 			return IntegrationApproval{}, ErrHold
 		}
 	}

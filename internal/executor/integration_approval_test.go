@@ -169,3 +169,13 @@ func TestIntegrationApprovalCannotUseCanaryOrFailedTest(t *testing.T) {
 		t.Fatal("failed test authorized integration")
 	}
 }
+
+func TestIntegrationApprovalIDBindsOwnedBranch(t *testing.T) {
+	r := integrationqueue.Request{OwnedBranchID: strings.Repeat("5", 32)}
+	pin := strings.Repeat("c", 32)
+	before := integrationApprovalID(integrationqueue.RuntimeItem{Request: r, ExecutionID: pin})
+	r.OwnedBranchID = strings.Repeat("9", 32)
+	if before == integrationApprovalID(integrationqueue.RuntimeItem{Request: r, ExecutionID: pin}) {
+		t.Fatal("ownership omitted from approval digest")
+	}
+}
