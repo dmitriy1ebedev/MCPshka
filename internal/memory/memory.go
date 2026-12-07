@@ -95,7 +95,7 @@ type Hit struct {
 }
 
 type Query struct {
-	Text string `json:"text" jsonschema:"Plain words, e.g. «как чинили OOM torrserver»."`
+	Text string `json:"text,omitempty" jsonschema:"Plain words, e.g. «как чинили OOM torrserver»; or query."`
 	// QueryAlias: agents guess "query" first (audit 07.12); same as text.
 	QueryAlias string     `json:"query,omitempty" jsonschema:"Same as text (alias)."`
 	Project    string     `json:"project,omitempty"`
