@@ -9,37 +9,13 @@ result in the root audit at `/var/lib/mcpshka-executor/coordinated-upgrades/<ope
 An upgrade reuses the configured state store and authorization registry.
 A fresh host uses the native packaging bootstrap to initialize them.
 
-## First installation from 0.27.1
+## Transition from 0.27.1
 
-The 0.27.1 broker expects installer scripts in the target commit. To make
-the first transition, run the verified **0.27.2 broker** from an authorized
-root console with a management connection independent of MCPshka. Confirm
-protected main, the sealed paired build and full GitHub CI evidence including
-the ARM64 release check. Verify the state database backup before proceeding.
-
-Use the broker from the root executor's sealed build directory. Set
-`EXPECTED_BROKER_SHA256` to the full broker hash from the verified receipt.
-`STORE_ID`, `BUILD_PERMIT` and `TEST_PERMIT` identify that same sealed release.
-
-```sh
-set -eu
-umask 077
-stage=$(mktemp -d /root/mcpshka-0.27.2.XXXXXXXX)
-artifact=/var/lib/mcpshka-executor/release-artifacts/$BUILD_PERMIT/broker
-printf '%s  %s\n' "$EXPECTED_BROKER_SHA256" "$artifact" | sha256sum -c -
-install -o root -g root -m 0700 "$artifact" "$stage/mcpshka-broker"
-printf '%s  %s\n' "$EXPECTED_BROKER_SHA256" "$stage/mcpshka-broker" | sha256sum -c -
-"$stage/mcpshka-broker" release-owner-apply check 0.27.2 "$STORE_ID" "$BUILD_PERMIT" "$TEST_PERMIT"
-"$stage/mcpshka-broker" release-owner-apply-worker 0.27.2 "$STORE_ID" "$BUILD_PERMIT" "$TEST_PERMIT"
-```
-
-The worker checks the same sealed evidence and starts a detached systemd
-unit. Keep the staged broker until the operation reaches a terminal state.
-Use `release_apply_status` or the broker's
-`coordinated-upgrade --version 0.27.2 --status` from the independent console.
-Preserve the operation ID and inspect the journal on `UNKNOWN_HOLD`. Once
-0.27.2 is installed, subsequent releases use the normal `release_apply`
-authorization flow.
+0.27.1 installs 0.27.2 with its Python helper, read from the target commit.
+So coordinated-upgrade.py, release-gate.py and self-deploy.sh stay in this
+commit only as a transition shim; no 0.27.2 code calls them. The release
+goes through the normal ship queue, without a root console. 0.27.2 installs
+every later version with the Go installer; the shim is deleted in 0.28.0.
 
 ## Rollback to 0.27.1
 

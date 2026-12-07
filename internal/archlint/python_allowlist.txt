@@ -12,8 +12,10 @@ packaging/moshub/snapshot.py
 packaging/moshub/test_ci_status.py
 packaging/moshub/test_snapshot.py
 packaging/native/cloud-results.py
+packaging/native/coordinated-upgrade.py
 packaging/native/migrate-auth-registry.py
 packaging/native/oob.py
+packaging/native/release-gate.py
 packaging/native/release-probe.py
 packaging/native/rescue.py
 packaging/native/rootledger-reap.py
