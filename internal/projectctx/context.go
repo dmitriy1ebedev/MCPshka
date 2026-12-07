@@ -64,6 +64,7 @@ type Context struct {
 	Root                     string                      `json:"root"`
 	Revision                 string                      `json:"revision,omitempty"`
 	Worktree                 *gitops.Worktree            `json:"worktree,omitempty"`
+	Linked                   []gitops.Linked             `json:"linked_worktrees,omitempty"`
 	Roadmap                  *roadmapscan.Snapshot       `json:"roadmap,omitempty"`
 	RoadmapStyle             []string                    `json:"roadmap_style,omitempty"`    // deviations from the shared ROADMAP template and spelling
 	RoadmapProgress          *roadmapscan.Analysis       `json:"roadmap_progress,omitempty"` // done/total and stale or contradicting acceptance marks
@@ -102,6 +103,9 @@ func (out Context) MarshalJSON() ([]byte, error) {
 		if out.Worktree != nil {
 			record["worktree"] = out.Worktree
 		}
+		if len(out.Linked) != 0 {
+			record["linked_worktrees"] = out.Linked
+		}
 		if len(out.Warnings) != 0 {
 			record["warnings"], record["next_actions"] = out.Warnings, out.NextActions
 		}
@@ -118,7 +122,7 @@ func (out Context) ClaudeCachedOutput() (string, json.RawMessage, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	out.LastStep, out.Next, out.Worktree = nil, nil, nil
+	out.LastStep, out.Next, out.Worktree, out.Linked = nil, nil, nil, nil
 	legacy, err := json.Marshal(out)
 	return string(raw), legacy, err
 }
@@ -135,6 +139,8 @@ func NextActions(requested string, out Context) []string {
 			next = append(next, "project_onboard_preview path="+out.Root+" → review → project_onboard")
 		case "git_status_unavailable", "git_revision_unavailable":
 			next = append(next, "git_status path="+out.Root+"; on GIT_OWNERSHIP_UNVERIFIED or outside allowed roots: project_repo_preview path="+out.Root)
+		case "newer_work_in_linked_worktree":
+			next = append(next, linkedNext(out))
 		case "worktree_registry_unavailable", "worktree_registry_mismatch":
 			next = append(next, "git_worktree op=list path="+out.Root+" — compare the registry with git_status before writing")
 		case "roadmap_missing":
