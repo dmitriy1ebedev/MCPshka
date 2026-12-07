@@ -55,16 +55,20 @@ done
 chmod 700 "$tmp"
 mv "$tmp" "$D/runner"
 # Cloud IDE images ship git < 2.44 (GigaIDE: 2.34): protected-git tests need
-# a newer one. Install it once without root from conda-forge.
+# a newer one. It installs in the background with a time limit and is used from
+# the next start: a slow mirror must never keep the runner offline (07.12).
 gitok() { "$1" version 2>/dev/null | awk '{ split($3, v, "."); ok = v[1] > 2 || (v[1] == 2 && v[2] >= 44) } END { exit !ok }'; }
-if ! gitok git && ! gitok "$D/git/bin/git"; then
+if gitok "$D/git/bin/git"; then
+    PATH="$D/git/bin:$PATH"; export PATH
+elif ! gitok git; then
     m=linux-64; [ "$arch" = arm64 ] && m=linux-aarch64
-    if curl -fsSL --connect-timeout 10 -o "$D/micromamba" "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-$m"; then
-        chmod 700 "$D/micromamba"
-        "$D/micromamba" create -y -q -r "$D/mamba" -p "$D/git" -c conda-forge git >>"$D/log" 2>&1 || rm -rf "$D/git"
-    fi
+    (
+        curl -fsSL --connect-timeout 10 --max-time 120 -o "$D/micromamba" "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-$m" &&
+            chmod 700 "$D/micromamba" &&
+            timeout 600 "$D/micromamba" create -y -q -r "$D/mamba" -p "$D/git.new" -c conda-forge git &&
+            gitok "$D/git.new/bin/git" && mv "$D/git.new" "$D/git"
+    ) >>"$D/log" 2>&1 </dev/null &
 fi
-if gitok "$D/git/bin/git"; then PATH="$D/git/bin:$PATH"; export PATH; fi
 nohup "$D/runner" --url "$U" --conf "$D/key.json" "$@" >>"$D/log" 2>&1 &
 START
 chmod 700 "$start"
