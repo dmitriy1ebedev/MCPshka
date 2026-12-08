@@ -127,8 +127,12 @@ func (d Def) projectWaiter(m *jobs.Manager, budget time.Duration) func(context.C
 				}
 				if out.Job.Active() {
 					out.Next = next
-				} else if n := m.SkippedInJob(out.Job); n > 0 {
-					out.Skipped, out.TestVerdict = n, "PASS_WITH_SKIPS"
+				} else {
+					if n := m.SkippedInJob(out.Job); n > 0 {
+						out.Skipped = n
+					}
+					out.TestVerdict, out.Failures = m.Verdict(out.Job)
+					out.Job = out.Job.Slim()
 				}
 				r.out = out
 			}

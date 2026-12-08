@@ -324,6 +324,9 @@ type ProjectTestResult struct {
 	// TestVerdict PASS_WITH_SKIPS: exit 0 but Skipped tests did not run.
 	TestVerdict string `json:"test_verdict,omitempty"`
 	Skipped     int    `json:"skipped,omitempty"`
+	// Failures: at most 20 failing lines (FAIL, panic, compile errors) of a
+	// finished non-passing run — read these instead of paging the log.
+	Failures []string `json:"failures,omitempty"`
 }
 
 type ProjectCommitResult struct {
