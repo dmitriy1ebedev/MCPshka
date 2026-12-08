@@ -65,10 +65,10 @@ func (m *Manager) Verdict(s Snapshot) (string, []string) {
 	return "FAIL", TestFailures(text)
 }
 
-// Slim keeps what a caller acts on; limits, PIDs and accounting stay in
+// Slim keeps what a caller acts on (incl. which queue ran it); PIDs and accounting stay in
 // job_status for whoever needs them.
 func (s Snapshot) Slim() Snapshot {
-	return Snapshot{ID: s.ID, Command: s.Command, State: s.State, ExitCode: s.ExitCode, Error: s.Error,
+	return Snapshot{ID: s.ID, Command: s.Command, State: s.State, ExitCode: s.ExitCode, Error: s.Error, Queue: s.Queue,
 		StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, ResourceViolation: s.ResourceViolation,
 		MemoryLimitBytes: s.MemoryLimitBytes, CPUQuotaPercent: s.CPUQuotaPercent, CPUTimeLimitSeconds: s.CPUTimeLimitSeconds}
 }
