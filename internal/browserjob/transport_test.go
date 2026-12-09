@@ -13,8 +13,34 @@ import (
 
 const transportID = "0123456789abcdef"
 
+// TempDir permissions vary with the runner's umask. The real broker
+// requires an exact 0700 directory; construct the same shape explicitly.
+func privateBrowserFixture(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestTransportRejectsNonPrivateStateDir(t *testing.T) {
+	dir := privateBrowserFixture(t)
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	tr := Transport{StateDir: dir, Exec: func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("exposed state reached systemd")
+		return nil, nil
+	}}
+	_, err := tr.Dispatch(context.Background(), []string{"start", transportID, strings.Repeat("a", 64), "40"})
+	if err == nil || !strings.Contains(err.Error(), "unsafe browser transport state directory") {
+		t.Fatalf("expected private-directory rejection, got %v", err)
+	}
+}
+
 func TestTransportRejectsArbitraryCommands(t *testing.T) {
-	tr := Transport{StateDir: t.TempDir(), Exec: func(context.Context, string, ...string) ([]byte, error) {
+	tr := Transport{StateDir: privateBrowserFixture(t), Exec: func(context.Context, string, ...string) ([]byte, error) {
 		t.Fatal("invalid request reached systemd")
 		return nil, nil
 	}}
@@ -32,7 +58,7 @@ func TestTransportRejectsArbitraryCommands(t *testing.T) {
 }
 
 func TestTransportDoesNotReplayUncertainStart(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	calls := 0
 	run := func(_ context.Context, bin string, args ...string) ([]byte, error) {
 		if bin != "/usr/bin/systemd-run" || !strings.Contains(strings.Join(args, " "), "--unit="+unitFor(transportID)) {
@@ -55,7 +81,7 @@ func TestTransportDoesNotReplayUncertainStart(t *testing.T) {
 }
 
 func TestTransportDoesNotTouchUnrecordedUnit(t *testing.T) {
-	tr := Transport{StateDir: t.TempDir(), Exec: func(context.Context, string, ...string) ([]byte, error) {
+	tr := Transport{StateDir: privateBrowserFixture(t), Exec: func(context.Context, string, ...string) ([]byte, error) {
 		t.Fatal("unknown id reached systemd")
 		return nil, nil
 	}}
@@ -67,7 +93,7 @@ func TestTransportDoesNotTouchUnrecordedUnit(t *testing.T) {
 }
 
 func TestTransportCancelsOnlyRecordedSibling(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	group := "/system.slice/mcpshka.service"
 	stops := 0
 	tr := Transport{StateDir: dir, Exec: func(_ context.Context, bin string, args ...string) ([]byte, error) {
@@ -101,7 +127,7 @@ func TestTransportCancelsOnlyRecordedSibling(t *testing.T) {
 }
 
 func TestTransportRefusesIncompleteFence(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	if err := os.WriteFile(filepath.Join(dir, transportID), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +151,7 @@ func observedProperties(group, invocation, active, sub, result, code string) str
 }
 
 func TestTransportPersistsOnlyVerifiedTerminalReceipt(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	group := ""
 	invocation := transportInvocation
 	active, sub, result, code := "failed", "failed", "exit-code", "13"
@@ -183,7 +209,7 @@ func TestTransportPersistsOnlyVerifiedTerminalReceipt(t *testing.T) {
 }
 
 func TestTransportRejectsSymlinkReceipt(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	if err := os.WriteFile(filepath.Join(dir, "other"), []byte(`{"state":"done","exit_code":0,"resources_released":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +231,7 @@ func TestTransportRejectsSymlinkReceipt(t *testing.T) {
 }
 
 func TestTransportOnlyOneActiveThroughLostStartAndCancel(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	populated := true
 	stopLost := true
 	visible := true
@@ -267,7 +293,7 @@ func TestTransportOnlyOneActiveThroughLostStartAndCancel(t *testing.T) {
 }
 
 func TestTransportFastExitRequiresPinnedSystemdIdentity(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	pin := strings.Repeat("a", 64)
 	description := pinnedDescription(transportID, strings.Repeat("b", 64))
 	tr := Transport{

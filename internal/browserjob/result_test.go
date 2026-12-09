@@ -11,7 +11,7 @@ import (
 )
 
 func TestResultRoundTripDoesNotReplayOrRebind(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	pin := strings.Repeat("a", 64)
 	res := browser.Result{ID: transportID, State: "done", Trust: trust.Untrusted, Text: "read only"}
 	if err := writeResult(dir, transportID, pin, res); err != nil {
@@ -31,7 +31,7 @@ func TestResultRoundTripDoesNotReplayOrRebind(t *testing.T) {
 }
 
 func TestResultRejectsOversizeAndWrongIdentity(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	pin := strings.Repeat("a", 64)
 	res := browser.Result{ID: transportID, State: "done", Trust: trust.Untrusted, Text: strings.Repeat("a", MaxResultBytes+1)}
 	if err := writeResult(dir, transportID, pin, res); err == nil {
@@ -47,7 +47,7 @@ func TestResultRejectsOversizeAndWrongIdentity(t *testing.T) {
 }
 
 func TestResultRejectsSymlink(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateBrowserFixture(t)
 	pin := strings.Repeat("a", 64)
 	resultPath := filepath.Join(dir, transportID+".json")
 	target := filepath.Join(dir, "other")
