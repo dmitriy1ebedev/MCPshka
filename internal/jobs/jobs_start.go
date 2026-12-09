@@ -36,8 +36,14 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	m.mu.RLock()
 	external := m.external
+	if opts.UseBrowserRuntime {
+		external = m.browserExternal
+	}
 	m.mu.RUnlock()
 	matchedExternal := external != nil && external.Match(command, args, cwd)
+	if opts.UseBrowserRuntime && !matchedExternal {
+		return Snapshot{}, errors.New("isolated browser runtime did not admit this job")
+	}
 	if opts.RequireExternal && !matchedExternal {
 		if command == policy.SealedStageCommand {
 			err := failure.RejectedAs(failure.Disconnected, "PIPELINE_WORKER_UNAVAILABLE", "jobs.StartWithOptions", "external runtime did not admit the sealed stage", nil)
@@ -46,7 +52,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		}
 		return Snapshot{}, errors.New("sealed test profile not admitted by external runtime; nothing started; inspect project_profile and sealed argv limits, or use verified external CI")
 	}
-	decision, err := m.commandDecision(command, args, cwd, matchedExternal)
+	decision, err := m.commandDecision(command, args, cwd, matchedExternal && !opts.UseBrowserRuntime)
 	approvalID := ""
 	if err != nil && decision.Class == policy.ClassDestructive &&
 		decision.Reason == "command class is not enabled" &&
@@ -69,6 +75,15 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 			Details: map[string]any{"command_class": decision.Class, "policy_reason": decision.Reason, "role_profile": decision.Profile},
 		})
 		return Snapshot{}, err
+	}
+	useScope := false
+	if !opts.UseBrowserRuntime {
+		var scopeErr error
+		useScope, scopeErr = m.jobScope(command, args)
+		if scopeErr != nil {
+			m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: scopeErr.Error()})
+			return Snapshot{}, scopeErr
+		}
 	}
 	if err := checkTasksHeadroom(); err != nil {
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
@@ -260,8 +275,12 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		if heavyJobPriority(command, args, opts) {
 			launchCommand, launchArgs = lowPriorityCommand(cmd.Path, args)
 		}
-		if m.SystemdScopesEnabled() {
-			scopeUnit, cmd = buildScopedCommand(id, launchCommand, launchArgs, memoryLimit, cpuQuotaPercent, processLimit)
+		if useScope {
+			if isBrowserJob(command, args) {
+				scopeUnit, cmd = buildBrowserScopedCommand(id, launchCommand, launchArgs, memoryLimit, cpuQuotaPercent, processLimit)
+			} else {
+				scopeUnit, cmd = buildScopedCommand(id, launchCommand, launchArgs, memoryLimit, cpuQuotaPercent, processLimit)
+			}
 		} else {
 			cmd = exec.Command(launchCommand, launchArgs...)
 		}

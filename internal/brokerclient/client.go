@@ -32,7 +32,7 @@ func Enabled() bool {
 
 func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	switch family {
-	case "host-boot", "lane", "process-signal", "storage", "health", "systemctl", "journalctl", "docker", "systemd-run", "diag-traffic", "state-backup", "rescue", "rootledger-reap", "executor", "release-probe", "release-apply-status", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "smb-share-status", "agent-login", "executor-self-heal", "containers", "cleanup":
+	case "browser-job", "host-boot", "lane", "process-signal", "storage", "health", "systemctl", "journalctl", "docker", "systemd-run", "diag-traffic", "state-backup", "rescue", "rootledger-reap", "executor", "release-probe", "release-apply-status", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "smb-share-status", "agent-login", "executor-self-heal", "containers", "cleanup":
 	default:
 		return nil, errors.New("unsupported privileged broker family")
 	}

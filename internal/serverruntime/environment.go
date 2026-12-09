@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/browserruntime"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -60,6 +61,7 @@ func NewFromEnvironment() (*jobs.Manager, *filesystem.Service, func(), error) {
 	// Registered profiles let any onboarded repository run its sealed test.
 	projectprofile.SetRegistry(manager.Database())
 	manager.SetExternalRuntime(workbenchruntime.New(p))
+	manager.SetBrowserRuntime(browserruntime.New())
 	scopeMode := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_JOB_SCOPES")))
 	if scopeMode != "0" && scopeMode != "false" && scopeMode != "off" {
 		if err := manager.EnableSystemdScopes(); err != nil {
@@ -73,6 +75,14 @@ func NewFromEnvironment() (*jobs.Manager, *filesystem.Service, func(), error) {
 			result = "not delegated, heavy jobs share the service cgroup: " + err.Error()
 		}
 		_ = logger.Log(audit.Event{Type: "job_cgroup", Result: result})
+	}
+	// The default service disables global scopes. Browser-only isolation is
+	// opt-in; enabling it does not change placement for any other job.
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_BROWSER_SCOPES"))) {
+	case "1", "true", "on":
+		if err := manager.EnableBrowserSystemdScopes(); err != nil {
+			_ = logger.Log(audit.Event{Type: "browser_scope_unavailable", Result: err.Error()})
+		}
 	}
 	verify.HeavyPlacement = func() (bool, string) {
 		if manager.SystemdScopesEnabled() {

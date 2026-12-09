@@ -67,6 +67,7 @@ type StartOptions struct {
 	DisableLowPriority bool   // Internal escape hatch; never exposed by MCP inputs.
 	ReservedID         string // Internal managed workflow identity; never supplied by exec_start.
 	PrivateTemp        bool   // Internal: temporary files live within the durable job directory.
+	UseBrowserRuntime  bool   // Internal: only the admitted browser tool may set this.
 	RequireExternal    bool   // Internal: a sealed workflow must never fall back to host execution.
 	OutputLimitBytes   int64
 	Timeout            time.Duration
@@ -197,6 +198,7 @@ type Manager struct {
 	lightQueue          heavyqueue.Queue
 	cacheMaintenance    bool
 	external            ExternalRuntime
+	browserExternal     ExternalRuntime
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
 	principalHolder     func(path, principal, token string, readOnly bool, idle func(string) error) (string, error)
@@ -221,6 +223,7 @@ type Manager struct {
 	defaultProcessLimit int
 	clockTicksPerSecond uint64
 	scopeEnabled        bool
+	browserScopeEnabled bool   // Browser-only opt-in for hosts with global scopes disabled.
 	heavyCgroup         string // delegated heavy/ cgroup, P5.3
 	approvals           *approval.Store
 	closing             bool

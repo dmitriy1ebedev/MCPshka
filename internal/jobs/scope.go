@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/unitbus"
 )
@@ -114,7 +115,7 @@ const (
 	systemctlPath  = "/usr/bin/systemctl"
 )
 
-func (m *Manager) EnableSystemdScopes() error {
+func checkSystemdScopeHelpers() error {
 	for _, path := range []string{systemdRunPath, systemctlPath} {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -130,6 +131,13 @@ func (m *Manager) EnableSystemdScopes() error {
 		}
 		return fmt.Errorf("systemd runtime unavailable: %w", err)
 	}
+	return nil
+}
+
+func (m *Manager) EnableSystemdScopes() error {
+	if err := checkSystemdScopeHelpers(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	m.scopeEnabled = true
 	m.mu.Unlock()
@@ -142,8 +150,38 @@ func (m *Manager) SystemdScopesEnabled() bool {
 	return m.scopeEnabled
 }
 
+// EnableBrowserSystemdScopes opts only Chromium-backed jobs into the bounded systemd path.
+// A delegated child of the controller service is not isolation from its pids.max.
+func (m *Manager) EnableBrowserSystemdScopes() error {
+	if err := checkSystemdScopeHelpers(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.browserScopeEnabled = true
+	m.mu.Unlock()
+	return nil
+}
+
+func isBrowserJob(command string, args []string) bool {
+	return filepath.Base(command) == "mcpshka" && len(args) > 0 && args[0] == "browser-run"
+}
+
+func (m *Manager) jobScope(command string, args []string) (bool, error) {
+	m.mu.RLock()
+	global, browser := m.scopeEnabled, m.browserScopeEnabled
+	m.mu.RUnlock()
+	if !isBrowserJob(command, args) {
+		return global, nil
+	}
+	if global || browser {
+		return true, nil
+	}
+	err := failure.Rejected("BROWSER_SCOPE_REQUIRED", "jobs.jobScope", "Chromium needs a separate bounded systemd scope; refusing to run inside the controller cgroup", nil)
+	err.NextSafeAction = failure.Action{Tool: "host_diagnose", Arguments: map[string]any{"symptom": "thread_eagain"}}
+	return false, err
+}
+
 func buildScopedCommand(id, command string, args []string, memoryLimit int64, cpuQuotaPercent, processLimit int) (string, *exec.Cmd) {
-	unit := "mcpshka-job-" + id + ".scope"
 	tasksMax := processLimit * 4
 	if tasksMax < 64 {
 		tasksMax = 64
@@ -151,6 +189,17 @@ func buildScopedCommand(id, command string, args []string, memoryLimit int64, cp
 	if tasksMax > 1024 {
 		tasksMax = 1024
 	}
+	return buildScopedCommandWithTaskLimit(id, command, args, memoryLimit, cpuQuotaPercent, tasksMax)
+}
+
+// A browser's threads are counted by systemd. Do not apply the generic Go
+// thread multiplier to a browser subtree on the shared home host.
+func buildBrowserScopedCommand(id, command string, args []string, memoryLimit int64, cpuQuotaPercent, processLimit int) (string, *exec.Cmd) {
+	return buildScopedCommandWithTaskLimit(id, command, args, memoryLimit, cpuQuotaPercent, max(1, min(processLimit, 256)))
+}
+
+func buildScopedCommandWithTaskLimit(id, command string, args []string, memoryLimit int64, cpuQuotaPercent, tasksMax int) (string, *exec.Cmd) {
+	unit := "mcpshka-job-" + id + ".scope"
 	scopeArgs := []string{
 		"--scope",
 		"--quiet",

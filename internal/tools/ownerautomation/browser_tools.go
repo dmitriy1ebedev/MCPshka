@@ -3,6 +3,7 @@ package ownerautomation
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/browser"
+	"mcpshka/internal/browserjob"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/trust"
@@ -58,7 +60,7 @@ func BrowserJobOptions(processBudget ...time.Duration) jobs.StartOptions {
 	// Chromium runs ~100 threads and 300+ MB; the scope keeps it off Home
 	// Assistant's memory and is killed at the deadline.
 	return jobs.StartOptions{Timeout: timeout, OutputLimitBytes: 64 << 10, MemoryLimitBytes: 1 << 30,
-		CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 150, ProcessLimit: 512, PrivateTemp: true,
+		CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 150, ProcessLimit: 256, PrivateTemp: true,
 		Env: map[string]string{"MCPSHKA_BROWSER_HTTP_ALLOWLIST": os.Getenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST"), "MCPSHKA_GIGAIDE_WORKSPACE_URL": os.Getenv("MCPSHKA_GIGAIDE_WORKSPACE_URL")}}
 }
 
@@ -70,6 +72,19 @@ func pruneBrowserShots(now time.Time) {
 			_ = os.Remove(n)
 		}
 	}
+}
+
+// GitHub's HTTPS profile is the first isolated backend consumer. Other
+// sites retain the legacy path, including operator HTTP/GigaIDE settings.
+func browserLaunch(spec browser.Spec, file string, body []byte) (string, []string, jobs.StartOptions) {
+	opts := BrowserJobOptions(spec.ProcessTimeout())
+	args := []string{"browser-run", file}
+	if spec.Site != "github.com" {
+		return forgeci.Command, args, opts
+	}
+	digest := sha256.Sum256(body)
+	opts.UseBrowserRuntime = true
+	return browserjob.WorkerExecutable, append(args, hex.EncodeToString(digest[:])), opts
 }
 
 func RegisterBrowser(add func(tooldef.Def), m *jobs.Manager, d Deps) {
@@ -106,12 +121,22 @@ func RegisterBrowser(add func(tooldef.Def), m *jobs.Manager, d Deps) {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return jobs.Snapshot{}, err
 			}
-			body, _ := json.Marshal(spec)
-			file := filepath.Join(dir, spec.ID+".json")
-			if err := os.WriteFile(file, body, 0o600); err != nil {
+			body, err := json.Marshal(spec)
+			if err != nil {
 				return jobs.Snapshot{}, err
 			}
-			snap, err := m.StartWithOptions(forgeci.Command, []string{"browser-run", file}, forgeci.Root, BrowserJobOptions(spec.ProcessTimeout()))
+			file := filepath.Join(dir, spec.ID+".json")
+			specFile, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				return jobs.Snapshot{}, err
+			}
+			_, writeErr := specFile.Write(body)
+			if err := errors.Join(writeErr, specFile.Close()); err != nil {
+				_ = os.Remove(file)
+				return jobs.Snapshot{}, err
+			}
+			command, argv, opts := browserLaunch(spec, file, body)
+			snap, err := m.StartWithOptions(command, argv, forgeci.Root, opts)
 			if err != nil {
 				_ = os.Remove(file)
 			}
