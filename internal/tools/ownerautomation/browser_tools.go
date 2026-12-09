@@ -58,7 +58,7 @@ func BrowserJobOptions(processBudget ...time.Duration) jobs.StartOptions {
 	// Chromium runs ~100 threads and 300+ MB; the scope keeps it off Home
 	// Assistant's memory and is killed at the deadline.
 	return jobs.StartOptions{Timeout: timeout, OutputLimitBytes: 64 << 10, MemoryLimitBytes: 1 << 30,
-		CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 150, ProcessLimit: 512, PrivateTemp: true,
+		CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 150, ProcessLimit: 256, PrivateTemp: true,
 		Env: map[string]string{"MCPSHKA_BROWSER_HTTP_ALLOWLIST": os.Getenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST"), "MCPSHKA_GIGAIDE_WORKSPACE_URL": os.Getenv("MCPSHKA_GIGAIDE_WORKSPACE_URL")}}
 }
 

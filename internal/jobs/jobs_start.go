@@ -70,6 +70,11 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		})
 		return Snapshot{}, err
 	}
+	useScope, scopeErr := m.jobScope(command, args)
+	if scopeErr != nil {
+		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: scopeErr.Error()})
+		return Snapshot{}, scopeErr
+	}
 	if err := checkTasksHeadroom(); err != nil {
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
 		return Snapshot{}, err
@@ -260,8 +265,12 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		if heavyJobPriority(command, args, opts) {
 			launchCommand, launchArgs = lowPriorityCommand(cmd.Path, args)
 		}
-		if m.SystemdScopesEnabled() {
-			scopeUnit, cmd = buildScopedCommand(id, launchCommand, launchArgs, memoryLimit, cpuQuotaPercent, processLimit)
+		if useScope {
+			if isBrowserJob(command, args) {
+				scopeUnit, cmd = buildBrowserScopedCommand(id, launchCommand, launchArgs, memoryLimit, cpuQuotaPercent, processLimit)
+			} else {
+				scopeUnit, cmd = buildScopedCommand(id, launchCommand, launchArgs, memoryLimit, cpuQuotaPercent, processLimit)
+			}
 		} else {
 			cmd = exec.Command(launchCommand, launchArgs...)
 		}

@@ -221,6 +221,7 @@ type Manager struct {
 	defaultProcessLimit int
 	clockTicksPerSecond uint64
 	scopeEnabled        bool
+	browserScopeEnabled bool   // Browser-only opt-in for hosts with global scopes disabled.
 	heavyCgroup         string // delegated heavy/ cgroup, P5.3
 	approvals           *approval.Store
 	closing             bool
