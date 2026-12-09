@@ -49,6 +49,14 @@ func (m *Manager) SetExternalRuntime(r ExternalRuntime) {
 	m.ReconcileUnknown(16)
 }
 
+// SetBrowserRuntime is separate so persisted sealed jobs keep their existing backend.
+func (m *Manager) SetBrowserRuntime(r ExternalRuntime) {
+	m.mu.Lock()
+	m.browserExternal = r
+	m.mu.Unlock()
+	m.ReconcileUnknown(16)
+}
+
 func (m *Manager) ExternalRuntimeName() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -157,12 +165,16 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 	if j.externalStarting {
 		return snapshot(j), nil
 	}
-	if m.external == nil || m.external.Name() != j.External.Runtime {
+	r := m.external
+	if r == nil || r.Name() != j.External.Runtime {
+		r = m.browserExternal
+	}
+	if r == nil || r.Name() != j.External.Runtime {
 		return snapshot(j), errors.New("external runtime unavailable or identity mismatch: HOLD")
 	}
 	// The sticky flag, not "cancel and still running": a re-observed fenced
 	// job must keep reading as cancelled, never flip to failed or timed out.
-	o, err := m.external.Observe(append(json.RawMessage(nil), j.External.Binding...), cancel)
+	o, err := r.Observe(append(json.RawMessage(nil), j.External.Binding...), cancel)
 	before := snapshot(j)
 	j.ReconciledAt = time.Now().UTC()
 	j.FinishedAt = time.Time{}
@@ -217,7 +229,7 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 	if len(o.Rebind) > 0 && j.State == Running {
 		// Persist the next identity before asking the backend to dispatch it.
 		// A lost scheduling response still reconciles this exact binding.
-		if startErr := m.external.Start(j.External.Binding); startErr != nil {
+		if startErr := r.Start(j.External.Binding); startErr != nil {
 			j.State = Unknown
 			j.Error = "external retry outcome unknown: " + startErr.Error()
 			if persistErr := m.persist(snapshot(j)); persistErr != nil {
