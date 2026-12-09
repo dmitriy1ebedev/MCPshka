@@ -91,6 +91,25 @@ func ProviderProbe(get func(context.Context, string, string) (gitprovider.Reposi
 	}
 }
 
+func ReleaseProbe(get func(context.Context, string, string, string) (gitprovider.ReleaseInfo, error)) Observe {
+	return func(ctx context.Context, in Intent) (Observation, error) {
+		t := in.Target
+		out, err := get(ctx, t.Namespace, t.Name, t.Tag)
+		if err != nil {
+			return Observation{}, err
+		}
+		proof := map[string]any{"provider": t.Provider, "repository": t.Namespace + "/" + t.Name, "tag": t.Tag}
+		if out.Tag != t.Tag {
+			return Observation{}, nil
+		}
+		if out.State == "PUBLISHED" && out.Commit == t.Commit && out.ContentHash == t.ContentHash {
+			proof["commit"] = out.Commit
+			return Observation{Output: map[string]any{"action": t.Action, "provider": t.Provider, "state": "PUBLISHED", "result": out}, Proof: proof}, nil
+		}
+		return Observation{Absent: out.State == "ABSENT" || (out.State == "TAG_ONLY" && out.Commit == t.Commit), Proof: proof}, nil
+	}
+}
+
 // Resource uses the same allowlisted read clients as the original handlers.
 func Resource(ctx context.Context, in Intent) (Observation, error) {
 	switch t := in.Target; t.Kind {
@@ -100,6 +119,12 @@ func Resource(ctx context.Context, in Intent) (Observation, error) {
 		return DockerProbe(dockerops.NewFromEnvironment())(ctx, in)
 	case "systemd":
 		return SystemdProbe(systemdsvc.NewFromEnvironment())(ctx, in)
+	case "provider-release":
+		client, err := gitprovider.New(gitprovider.Site(t.Provider))
+		if err != nil {
+			return Observation{}, err
+		}
+		return ReleaseProbe(client.Release)(ctx, in)
 	case "provider-create", "provider-fork":
 		client, err := gitprovider.New(gitprovider.Site(t.Provider))
 		if err != nil {

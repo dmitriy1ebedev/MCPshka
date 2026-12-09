@@ -23,18 +23,23 @@ type Auth func(context.Context, string) error
 type Principal func(context.Context) (string, error)
 type QueryInput struct {
 	Provider string `json:"provider" jsonschema:"github, gitverse or moshub."`
-	Action   string `json:"action" jsonschema:"capabilities, whoami, list, get, branches or ci_runs."`
+	Action   string `json:"action" jsonschema:"capabilities, whoami, list, get, branches, ci_runs or release (GitHub only)."`
 	Owner    string `json:"owner,omitempty"`
 	Repo     string `json:"repo,omitempty"`
+	Tag      string `json:"tag,omitempty" jsonschema:"Stable release tag for the release query, e.g. v1.3.7."`
 }
 type ChangeInput struct {
 	Provider       string         `json:"provider" jsonschema:"github, gitverse or moshub."`
-	Action         string         `json:"action" jsonschema:"create, update, collaborator or fork (GitHub only)."`
+	Action         string         `json:"action" jsonschema:"create, update, collaborator, fork or publish_release (last two GitHub only)."`
 	Owner          string         `json:"owner"`
 	Repo           string         `json:"repo"`
 	ParentOwner    string         `json:"parent_owner,omitempty"`
 	ParentRepo     string         `json:"parent_repo,omitempty"`
 	Description    string         `json:"description,omitempty"`
+	Tag            string         `json:"tag,omitempty" jsonschema:"Stable numeric tag for publish_release."`
+	Commit         string         `json:"commit,omitempty" jsonschema:"Exact reviewed 40-hex commit at remote main for publish_release."`
+	ReleaseTitle   string         `json:"release_title,omitempty"`
+	ReleaseNotes   string         `json:"release_notes,omitempty"`
 	Private        *bool          `json:"private,omitempty"`
 	Changes        map[string]any `json:"changes,omitempty"`
 	Collaborator   string         `json:"collaborator,omitempty"`
@@ -78,6 +83,9 @@ func Query(ctx context.Context, in QueryInput) (map[string]any, error) {
 	case "branches":
 		branches, err := c.Branches(ctx, in.Owner, in.Repo)
 		return map[string]any{"provider": in.Provider, "branches": branches}, err
+	case "release":
+		release, err := c.Release(ctx, in.Owner, in.Repo, in.Tag)
+		return map[string]any{"provider": in.Provider, "release": release}, err
 	case "ci_runs":
 		runs, err := c.CIRuns(ctx, in.Owner, in.Repo)
 		return map[string]any{"provider": in.Provider, "runs": runs}, err
@@ -112,6 +120,13 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 		if len(in.Changes) == 0 {
 			return ChangeResult{}, errors.New("update fields required")
 		}
+	case "publish_release":
+		if in.Provider != "github" {
+			return ChangeResult{}, gitprovider.ErrUnsupported
+		}
+		if err := releaseInput(in).Validate(); err != nil {
+			return ChangeResult{}, err
+		}
 	case "collaborator":
 		if in.Collaborator == "" || in.Permission == "" {
 			return ChangeResult{}, errors.New("collaborator and permission required")
@@ -124,6 +139,9 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 		return ChangeResult{}, err
 	}
 	key := "git-provider:" + owner + ":" + in.IdempotencyKey
+	if in.Action == "publish_release" {
+		return changeRelease(ctx, c, in, db, key, owner)
+	}
 	act := func() (ChangeResult, error) {
 		result := ChangeResult{Action: in.Action, Provider: in.Provider}
 		switch in.Action {
