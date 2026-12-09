@@ -151,7 +151,7 @@ func (c *Client) Capability() Capability {
 		k.Supported = append(k.Supported, "collaborator")
 	}
 	if c.site == GitHub {
-		k.Supported = append(k.Supported, "fork")
+		k.Supported = append(k.Supported, "fork", "release", "publish_release")
 	}
 	if _, err := c.token(c.site); err == nil {
 		k.CredentialPresent = true

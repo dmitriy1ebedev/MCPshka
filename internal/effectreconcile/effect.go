@@ -29,13 +29,16 @@ type Intent struct {
 }
 
 type Target struct {
-	Kind      string
-	Name      string
-	Action    string
-	Provider  string
-	Namespace string
-	Parent    string
-	Private   bool
+	Kind        string
+	Name        string
+	Action      string
+	Provider    string
+	Namespace   string
+	Parent      string
+	Private     bool
+	Tag         string
+	Commit      string
+	ContentHash string
 }
 
 type Observation struct {

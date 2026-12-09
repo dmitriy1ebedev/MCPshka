@@ -54,7 +54,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.27.7"
+const Version = "0.27.8"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
