@@ -43,6 +43,9 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 				args["action"] = "release"
 				args["tag"] = in["tag"]
 			}
+			if name == "git_provider_change" && in["action"] == "prune_branches" {
+				args["action"] = "branches"
+			}
 		}
 	case "diag_investigation_status":
 		id, _ := in["id"].(string)

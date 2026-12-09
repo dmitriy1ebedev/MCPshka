@@ -22,30 +22,33 @@ import (
 type Auth func(context.Context, string) error
 type Principal func(context.Context) (string, error)
 type QueryInput struct {
-	Provider string `json:"provider" jsonschema:"github, gitverse or moshub."`
-	Action   string `json:"action" jsonschema:"capabilities, whoami, list, get, branches, ci_runs or release (GitHub only)."`
-	Owner    string `json:"owner,omitempty"`
-	Repo     string `json:"repo,omitempty"`
-	Tag      string `json:"tag,omitempty" jsonschema:"Stable release tag for the release query, e.g. v1.3.7."`
+	Cleanup  *gitprovider.CleanupInput `json:"cleanup,omitempty"`
+	Provider string                    `json:"provider" jsonschema:"github, gitverse or moshub."`
+	Action   string                    `json:"action" jsonschema:"capabilities, whoami, list, get, branches, ci_runs, release or prune_preview (the latter two GitHub only)."`
+	Owner    string                    `json:"owner,omitempty"`
+	Repo     string                    `json:"repo,omitempty"`
+	Tag      string                    `json:"tag,omitempty" jsonschema:"Stable release tag for the release query, e.g. v1.3.7."`
 }
 type ChangeInput struct {
-	Provider       string         `json:"provider" jsonschema:"github, gitverse or moshub."`
-	Action         string         `json:"action" jsonschema:"create, update, collaborator, fork or publish_release (last two GitHub only)."`
-	Owner          string         `json:"owner"`
-	Repo           string         `json:"repo"`
-	ParentOwner    string         `json:"parent_owner,omitempty"`
-	ParentRepo     string         `json:"parent_repo,omitempty"`
-	Description    string         `json:"description,omitempty"`
-	Tag            string         `json:"tag,omitempty" jsonschema:"Stable numeric tag for publish_release."`
-	Commit         string         `json:"commit,omitempty" jsonschema:"Exact reviewed 40-hex commit at remote main for publish_release."`
-	ReleaseTitle   string         `json:"release_title,omitempty"`
-	ReleaseNotes   string         `json:"release_notes,omitempty"`
-	Private        *bool          `json:"private,omitempty"`
-	Changes        map[string]any `json:"changes,omitempty"`
-	Collaborator   string         `json:"collaborator,omitempty"`
-	Permission     string         `json:"permission,omitempty"`
-	AdminSessionID string         `json:"admin_session_id"`
-	IdempotencyKey string         `json:"idempotency_key"`
+	Cleanup        *gitprovider.CleanupInput `json:"cleanup,omitempty"`
+	PlanSHA256     string                    `json:"plan_sha256,omitempty" jsonschema:"Exact digest from prune_preview."`
+	Provider       string                    `json:"provider" jsonschema:"github, gitverse or moshub."`
+	Action         string                    `json:"action" jsonschema:"create, update, collaborator, fork, publish_release or prune_branches (last three GitHub only)."`
+	Owner          string                    `json:"owner"`
+	Repo           string                    `json:"repo"`
+	ParentOwner    string                    `json:"parent_owner,omitempty"`
+	ParentRepo     string                    `json:"parent_repo,omitempty"`
+	Description    string                    `json:"description,omitempty"`
+	Tag            string                    `json:"tag,omitempty" jsonschema:"Stable numeric tag for publish_release."`
+	Commit         string                    `json:"commit,omitempty" jsonschema:"Exact reviewed 40-hex commit at remote main for publish_release."`
+	ReleaseTitle   string                    `json:"release_title,omitempty"`
+	ReleaseNotes   string                    `json:"release_notes,omitempty"`
+	Private        *bool                     `json:"private,omitempty"`
+	Changes        map[string]any            `json:"changes,omitempty"`
+	Collaborator   string                    `json:"collaborator,omitempty"`
+	Permission     string                    `json:"permission,omitempty"`
+	AdminSessionID string                    `json:"admin_session_id"`
+	IdempotencyKey string                    `json:"idempotency_key"`
 }
 type PushInput struct {
 	Provider       string `json:"provider"`
@@ -86,6 +89,12 @@ func Query(ctx context.Context, in QueryInput) (map[string]any, error) {
 	case "release":
 		release, err := c.Release(ctx, in.Owner, in.Repo, in.Tag)
 		return map[string]any{"provider": in.Provider, "release": release}, err
+	case "prune_preview":
+		if in.Cleanup == nil {
+			return nil, errors.New("exact cleanup input required")
+		}
+		plan, err := c.PreviewCleanup(ctx, in.Owner, in.Repo, *in.Cleanup)
+		return map[string]any{"cleanup": plan}, err
 	case "ci_runs":
 		runs, err := c.CIRuns(ctx, in.Owner, in.Repo)
 		return map[string]any{"provider": in.Provider, "runs": runs}, err
@@ -127,6 +136,10 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 		if err := releaseInput(in).Validate(); err != nil {
 			return ChangeResult{}, err
 		}
+	case "prune_branches":
+		if in.Provider != "github" || in.Cleanup == nil || len(in.PlanSHA256) != 64 {
+			return ChangeResult{}, errors.New("GitHub cleanup input and preview digest required")
+		}
 	case "collaborator":
 		if in.Collaborator == "" || in.Permission == "" {
 			return ChangeResult{}, errors.New("collaborator and permission required")
@@ -141,6 +154,16 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 	key := "git-provider:" + owner + ":" + in.IdempotencyKey
 	if in.Action == "publish_release" {
 		return changeRelease(ctx, c, in, db, key, owner)
+	}
+	if in.Action == "prune_branches" {
+		return idempotency.Run(db, key, "git_provider_change", in, func() (ChangeResult, error) {
+			plan, err := c.ApplyCleanup(ctx, in.Owner, in.Repo, *in.Cleanup, in.PlanSHA256)
+			out := ChangeResult{Action: in.Action, Provider: in.Provider, State: plan.State, Result: plan}
+			if errors.Is(err, gitprovider.ErrUnknownEffect) {
+				return out, failure.NewHold(failure.FencedUnknown, "BRANCH_CLEANUP_UNVERIFIED", "git_provider_change", "read remote branches before any retry", nil)
+			}
+			return out, err
+		})
 	}
 	act := func() (ChangeResult, error) {
 		result := ChangeResult{Action: in.Action, Provider: in.Provider}
