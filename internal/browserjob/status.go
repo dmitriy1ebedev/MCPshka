@@ -10,7 +10,7 @@ import (
 )
 
 // Status flattens only observed facts about the exact browser unit.
-// An absent, wrong, or populated cgroup is never proof of completion.
+// Missing cgroup metadata alone, or a populated cgroup, never proves completion.
 type Status struct {
 	State             string `json:"state"`
 	ExitCode          *int   `json:"exit_code,omitempty"`

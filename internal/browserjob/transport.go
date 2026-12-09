@@ -25,8 +25,9 @@ var fenceMu sync.Mutex
 
 // Transport is called only by the authenticated controller's root broker.
 type Transport struct {
-	StateDir string
-	Exec     func(context.Context, string, ...string) ([]byte, error)
+	StateDir  string
+	Exec      func(context.Context, string, ...string) ([]byte, error)
+	populated func(string) (bool, bool)
 }
 
 func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) {
@@ -76,8 +77,11 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 	} else if err != nil {
 		return Status{}, err
 	}
+	if receipt, found, err := t.terminalReceipt(id); err != nil || found {
+		return receipt, err
+	}
 	raw, err := t.Exec(ctx, "/usr/bin/systemctl", "show",
-		"--property=LoadState,ActiveState,SubState,ControlGroup,Result,ExecMainCode,ExecMainStatus",
+		"--property=Id,Transient,InvocationID,LoadState,ActiveState,SubState,ControlGroup,Result,ExecMainCode,ExecMainStatus",
 		unitFor(id))
 	if err != nil {
 		return Status{State: "unknown"}, nil
@@ -86,20 +90,56 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 	if err != nil {
 		return Status{}, err
 	}
-	if props["LoadState"] != "loaded" || props["ControlGroup"] != cgroupFor(id) {
+	group := props["ControlGroup"]
+	invocation := props["InvocationID"]
+	if props["LoadState"] != "loaded" || props["Id"] != unitFor(id) ||
+		props["Transient"] != "yes" || !invocationPattern.MatchString(invocation) ||
+		invocation == strings.Repeat("0", 32) || (group != "" && group != cgroupFor(id)) {
 		return Status{State: "unknown"}, nil
 	}
+	if group == cgroupFor(id) {
+		if err := t.storeOnce(id+".invocation", []byte(invocation)); err != nil {
+			return Status{}, err
+		}
+	} else {
+		// Once systemd has dropped the group, match a previously witnessed
+		// invocation before trusting any remaining unit properties.
+		witness, err := t.readRecord(id+".invocation", 32)
+		if errors.Is(err, os.ErrNotExist) {
+			return Status{State: "unknown"}, nil
+		}
+		if err != nil {
+			return Status{}, err
+		}
+		if string(witness) != invocation {
+			return Status{State: "unknown"}, nil
+		}
+		props["ControlGroup"] = cgroupFor(id)
+	}
 	if args[0] == "cancel" {
+		if group == "" {
+			return Status{State: "cancel_unverified"}, nil
+		}
 		if _, err := t.Exec(ctx, "/usr/bin/systemctl", "stop", "--no-block", unitFor(id)); err != nil {
 			return Status{State: "cancel_unverified"}, nil
 		}
 		return Status{State: "cancelling"}, nil
 	}
-	populated, known := groupPopulated(id)
+	observeGroup := t.populated
+	if observeGroup == nil {
+		observeGroup = groupPopulated
+	}
+	populated, known := observeGroup(id)
 	if !known {
 		return Status{State: "unknown"}, nil
 	}
-	return classifyStatus(id, props, populated), nil
+	status := classifyStatus(id, props, populated)
+	if status.ResourcesReleased {
+		if err := t.recordTerminal(id, status); err != nil {
+			return Status{}, err
+		}
+	}
+	return status, nil
 }
 
 func (t Transport) ensurePrivateDir() error {
@@ -160,12 +200,23 @@ func (t Transport) fenceStart(id, value string) (bool, error) {
 		return false, err
 	}
 	defer dir.Close()
-	names, err := dir.Readdirnames(maxStartFences)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-	if len(names) >= maxStartFences {
-		return false, errors.New("browser start fence capacity reached")
+	count := 0
+	for {
+		names, err := dir.Readdirnames(128)
+		for _, name := range names {
+			if browser.ValidID(name) {
+				count++
+			}
+		}
+		if count >= maxStartFences {
+			return false, errors.New("browser start fence capacity reached")
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 	f, err := os.OpenFile(filepath.Join(t.StateDir, id), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
