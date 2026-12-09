@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"mcpshka/internal/browser"
+	"mcpshka/internal/heavyqueue"
 )
 
 const WorkerExecutable = "/usr/local/bin/mcpshka"
@@ -19,7 +20,6 @@ const WorkerExecutable = "/usr/local/bin/mcpshka"
 // Stop admitting jobs rather than evict a fence and risk replay. Retention
 // and collection belong to the controller's durable job integration.
 const maxStartFences = 1024
-
 
 // Transport is called only by the authenticated controller's root broker.
 type Transport struct {
@@ -77,7 +77,8 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Status{}, err
 	}
-	if _, err := t.readFence(id); errors.Is(err, os.ErrNotExist) {
+	fence, err := t.readFence(id)
+	if errors.Is(err, os.ErrNotExist) {
 		return Status{State: "unknown"}, nil
 	} else if err != nil {
 		return Status{}, err
@@ -99,7 +100,7 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 		return Status{}, err
 	}
 	raw, err := t.Exec(ctx, "/usr/bin/systemctl", "show",
-		"--property=Id,Transient,InvocationID,LoadState,ActiveState,SubState,ControlGroup,Result,ExecMainCode,ExecMainStatus",
+		"--property=Id,Description,Slice,Transient,InvocationID,LoadState,ActiveState,SubState,ControlGroup,Result,ExecMainCode,ExecMainStatus",
 		unitFor(id))
 	if err != nil {
 		return Status{State: "unknown"}, nil
@@ -124,12 +125,16 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 		// invocation before trusting any remaining unit properties.
 		witness, err := t.readRecord(id+".invocation", 32)
 		if errors.Is(err, os.ErrNotExist) {
-			return Status{State: "unknown"}, nil
-		}
-		if err != nil {
+			// A fast worker may finish before the first status call. In
+			// this case use the broker-pinned transient unit description
+			// and systemd's explicit Slice as independent identity facts.
+			digest, _, _ := strings.Cut(string(fence), " ")
+			if props["Description"] != pinnedDescription(id, digest) || props["Slice"] != heavyqueue.HeavySlice {
+				return Status{State: "unknown"}, nil
+			}
+		} else if err != nil {
 			return Status{}, err
-		}
-		if string(witness) != invocation {
+		} else if string(witness) != invocation {
 			return Status{State: "unknown"}, nil
 		}
 		props["ControlGroup"] = cgroupFor(id)
@@ -298,4 +303,8 @@ func groupPopulated(id string) (bool, bool) {
 		}
 	}
 	return false, false
+}
+
+func pinnedDescription(id, digest string) string {
+	return "MCPshka browser " + id + " " + digest
 }

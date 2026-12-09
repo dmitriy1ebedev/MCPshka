@@ -47,7 +47,8 @@ func (r Request) UnitArgs() ([]string, error) {
 	spec := filepath.Join(browser.StateDir, "specs", r.ID+".json")
 	return heavyqueue.HeavyUnitArgs([]string{
 		"--quiet", "--no-block",
-		"--unit=mcpshka-browser-" + r.ID + ".service",
+		"--unit=" + unitFor(r.ID),
+		"--description=" + pinnedDescription(r.ID, r.SHA256),
 		"--property=Type=exec",
 		"--property=User=mcpshka",
 		"--property=Group=mcpshka",

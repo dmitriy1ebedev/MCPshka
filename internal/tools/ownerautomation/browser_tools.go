@@ -3,6 +3,7 @@ package ownerautomation
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/browser"
+	"mcpshka/internal/browserjob"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/trust"
@@ -72,6 +74,19 @@ func pruneBrowserShots(now time.Time) {
 	}
 }
 
+// GitHub's HTTPS profile is the first isolated backend consumer. Other
+// sites retain the legacy path, including operator HTTP/GigaIDE settings.
+func browserLaunch(spec browser.Spec, file string, body []byte) (string, []string, jobs.StartOptions) {
+	opts := BrowserJobOptions(spec.ProcessTimeout())
+	args := []string{"browser-run", file}
+	if spec.Site != "github.com" {
+		return forgeci.Command, args, opts
+	}
+	digest := sha256.Sum256(body)
+	opts.UseBrowserRuntime = true
+	return browserjob.WorkerExecutable, append(args, hex.EncodeToString(digest[:])), opts
+}
+
 func RegisterBrowser(add func(tooldef.Def), m *jobs.Manager, d Deps) {
 	closed, destructive := false, false
 	add(tooldef.New(&mcp.Tool{
@@ -106,12 +121,22 @@ func RegisterBrowser(add func(tooldef.Def), m *jobs.Manager, d Deps) {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return jobs.Snapshot{}, err
 			}
-			body, _ := json.Marshal(spec)
-			file := filepath.Join(dir, spec.ID+".json")
-			if err := os.WriteFile(file, body, 0o600); err != nil {
+			body, err := json.Marshal(spec)
+			if err != nil {
 				return jobs.Snapshot{}, err
 			}
-			snap, err := m.StartWithOptions(forgeci.Command, []string{"browser-run", file}, forgeci.Root, BrowserJobOptions(spec.ProcessTimeout()))
+			file := filepath.Join(dir, spec.ID+".json")
+			specFile, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				return jobs.Snapshot{}, err
+			}
+			_, writeErr := specFile.Write(body)
+			if err := errors.Join(writeErr, specFile.Close()); err != nil {
+				_ = os.Remove(file)
+				return jobs.Snapshot{}, err
+			}
+			command, argv, opts := browserLaunch(spec, file, body)
+			snap, err := m.StartWithOptions(command, argv, forgeci.Root, opts)
 			if err != nil {
 				_ = os.Remove(file)
 			}

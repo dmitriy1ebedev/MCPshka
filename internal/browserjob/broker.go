@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"syscall"
 	"time"
 
 	"mcpshka/internal/boundedbuf"
@@ -12,8 +14,19 @@ import (
 
 // RunBroker is the fixed browser-job family, after controller authentication.
 func RunBroker(ctx context.Context, args []string, validateExecutable func(string) error) ([]byte, error) {
+	// Binary-pair upgrades do not rewrite the base service unit. Keep
+	// this state under its existing root-broker write grant.
+	const authority = "/var/lib/mcpshka-executor"
+	info, err := os.Lstat(authority)
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != 0 || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		return nil, errors.New("unsafe browser broker authority directory")
+	}
 	transport := Transport{
-		StateDir: "/var/lib/mcpshka-browser-broker",
+		StateDir: authority + "/browser-jobs",
 		Exec: func(ctx context.Context, bin string, argv ...string) ([]byte, error) {
 			if bin == "/usr/bin/systemd-run" {
 				if err := validateExecutable(WorkerExecutable); err != nil {

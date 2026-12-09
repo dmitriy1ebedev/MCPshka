@@ -136,6 +136,9 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 			return jobs.ExternalObservation{State: jobs.Cancelling}, nil
 		}
 	}
+	if s.State == "cancelling" && !s.ResourcesReleased {
+		return jobs.ExternalObservation{State: jobs.Cancelling}, nil
+	}
 	if !s.ResourcesReleased {
 		return jobs.ExternalObservation{State: jobs.Unknown, Error: "browser service completion not proven"}, nil
 	}

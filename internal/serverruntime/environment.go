@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/browserruntime"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -60,6 +61,7 @@ func NewFromEnvironment() (*jobs.Manager, *filesystem.Service, func(), error) {
 	// Registered profiles let any onboarded repository run its sealed test.
 	projectprofile.SetRegistry(manager.Database())
 	manager.SetExternalRuntime(workbenchruntime.New(p))
+	manager.SetBrowserRuntime(browserruntime.New())
 	scopeMode := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_JOB_SCOPES")))
 	if scopeMode != "0" && scopeMode != "false" && scopeMode != "off" {
 		if err := manager.EnableSystemdScopes(); err != nil {

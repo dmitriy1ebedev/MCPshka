@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/heavyqueue"
 )
 
 const transportID = "0123456789abcdef"
@@ -261,5 +263,35 @@ func TestTransportOnlyOneActiveThroughLostStartAndCancel(t *testing.T) {
 	check("start_unverified", false, "start", "3123456789abcdef", pin, "40")
 	if starts != 2 {
 		t.Fatalf("expected original and one fresh start, got %d", starts)
+	}
+}
+
+func TestTransportFastExitRequiresPinnedSystemdIdentity(t *testing.T) {
+	dir := t.TempDir()
+	pin := strings.Repeat("a", 64)
+	description := pinnedDescription(transportID, strings.Repeat("b", 64))
+	tr := Transport{
+		StateDir: dir,
+		Exec: func(_ context.Context, bin string, args ...string) ([]byte, error) {
+			if bin == "/usr/bin/systemd-run" {
+				return nil, nil
+			}
+			return []byte(observedProperties("", transportInvocation, "active", "exited", "success", "0") +
+				"Description=" + description + "\nSlice=" + heavyqueue.HeavySlice + "\n"), nil
+		},
+		populated: func(string) (bool, bool) { return false, true },
+	}
+	ctx := context.Background()
+	if _, err := tr.Dispatch(ctx, []string{"start", transportID, pin, "40"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"unknown", "done"} {
+		if i == 1 {
+			description = pinnedDescription(transportID, pin)
+		}
+		got, err := tr.Dispatch(ctx, []string{"status", transportID})
+		if err != nil || got.State != want || got.ResourcesReleased != (want == "done") {
+			t.Fatalf("expected %s, got %+v %v", want, got, err)
+		}
 	}
 }
