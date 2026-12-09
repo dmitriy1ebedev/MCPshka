@@ -63,7 +63,14 @@ func runBrowser(args []string) {
 	ctx, cancel := context.WithTimeout(ctx, spec.ProcessTimeout())
 	defer cancel()
 	res := browser.Run(ctx, spec)
-	_ = json.NewEncoder(os.Stdout).Encode(res)
+	if len(args) == 2 {
+		if err := browserjob.WriteResult(spec.ID, args[1], res); err != nil {
+			fmt.Fprintln(os.Stderr, "cannot publish isolated browser result")
+			os.Exit(1)
+		}
+	} else {
+		_ = json.NewEncoder(os.Stdout).Encode(res)
+	}
 	if res.State == "blocked" {
 		os.Exit(3) // the browser could not run: not an application failure
 	}
