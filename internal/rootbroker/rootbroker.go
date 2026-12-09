@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/agentlogin"
+	"mcpshka/internal/browserjob"
 	"mcpshka/internal/containerctl"
 	"mcpshka/internal/diagcontract"
 	"mcpshka/internal/diagobserver"
@@ -88,8 +89,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "docker" && len(args) > 0 && args[0] == "logs-page" {
 		return runDockerLogsPage(ctx, cfg, args)
 	}
-
 	switch family {
+	case "browser-job":
+		return browserjob.RunBroker(ctx, args, validateRootOwnedExecutable)
 	case "process-signal":
 		return hostprocess.RunSignal(ctx, args)
 	case "storage":
@@ -309,9 +311,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (b *limitedBuffer) Bytes() []byte {
-	return append([]byte(nil), b.buf.Bytes()...)
-}
+func (b *limitedBuffer) Bytes() []byte { return append([]byte(nil), b.buf.Bytes()...) }
 
 func ConfigPathFromEnv() string {
 	if v := strings.TrimSpace(os.Getenv("MCPSHKA_BROKER_CONFIG")); v != "" {

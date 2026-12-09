@@ -1,0 +1,46 @@
+package browserjob
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"time"
+
+	"mcpshka/internal/boundedbuf"
+)
+
+// RunBroker is the fixed browser-job family, after controller authentication.
+func RunBroker(ctx context.Context, args []string, validateExecutable func(string) error) ([]byte, error) {
+	transport := Transport{
+		StateDir: "/var/lib/mcpshka-browser-broker",
+		Exec: func(ctx context.Context, bin string, argv ...string) ([]byte, error) {
+			if bin == "/usr/bin/systemd-run" {
+				if err := validateExecutable(WorkerExecutable); err != nil {
+					return nil, err
+				}
+			}
+			budget, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(budget, bin, argv...)
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/nonexistent"}
+			out := boundedbuf.Buffer{Limit: 8 << 10}
+			cmd.Stdout = &out
+			// Do not return or journal worker output through the broker.
+			// An uncertain launch is fenced; bypass the generic launch
+			// wrapper's automatic start retry, not any authorization.
+			if err := cmd.Run(); err != nil {
+				return nil, err
+			}
+			if out.Truncated() {
+				return nil, errors.New("browser unit response exceeds limit")
+			}
+			return out.Bytes(), nil
+		},
+	}
+	status, err := transport.Dispatch(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(status)
+}

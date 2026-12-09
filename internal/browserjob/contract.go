@@ -53,11 +53,15 @@ func (r Request) UnitArgs() ([]string, error) {
 		"--property=Group=mcpshka",
 		"--property=UMask=0077",
 		"--property=Restart=no",
+		"--property=RemainAfterExit=yes",
+		"--property=StandardOutput=null",
+		"--property=StandardError=null",
 		"--property=KillMode=control-group",
 		"--property=TasksMax=256",
 		"--property=MemoryMax=1G",
 		"--property=CPUQuota=150%",
 		"--property=RuntimeMaxSec=" + strconv.Itoa(r.TimeoutSeconds+10) + "s",
+		"--property=TimeoutStartSec=10s",
 		"--property=TimeoutStopSec=5s",
 		"--property=NoNewPrivileges=yes",
 		"--property=PrivateTmp=yes",
@@ -65,7 +69,7 @@ func (r Request) UnitArgs() ([]string, error) {
 		"--property=ProtectSystem=strict",
 		"--property=ProtectHome=yes",
 		"--property=ReadWritePaths=" + browser.StateDir,
-		"/usr/local/bin/mcpshka", "browser-run", spec, r.SHA256,
+		WorkerExecutable, "browser-run", spec, r.SHA256,
 	}), nil
 }
 
