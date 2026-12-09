@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 
 	"mcpshka/internal/browser"
@@ -21,7 +20,6 @@ const WorkerExecutable = "/usr/local/bin/mcpshka"
 // and collection belong to the controller's durable job integration.
 const maxStartFences = 1024
 
-var fenceMu sync.Mutex
 
 // Transport is called only by the authenticated controller's root broker.
 type Transport struct {
@@ -35,6 +33,11 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 		return Status{}, errors.New("invalid browser job request")
 	}
 	id := args[1]
+	lock, err := t.lockTransport()
+	if err != nil {
+		return Status{}, err
+	}
+	defer lock.Close()
 	switch args[0] {
 	case "start":
 		if len(args) != 4 {
@@ -49,12 +52,12 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 		if err != nil {
 			return Status{}, err
 		}
-		replay, err := t.fenceStart(id, args[2]+" "+args[3]+"\n")
+		state, err := t.reserveStart(id, args[2]+" "+args[3]+"\n")
 		if err != nil {
 			return Status{}, err
 		}
-		if replay {
-			return Status{State: "start_unverified"}, nil
+		if state != "" {
+			return Status{State: state}, nil
 		}
 		if _, err := t.Exec(ctx, "/usr/bin/systemd-run", argv...); err != nil {
 			// This request may have reached systemd. The fence is never
@@ -69,7 +72,9 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 	default:
 		return Status{}, errors.New("unsupported browser job operation")
 	}
-	if err := t.ensurePrivateDir(); err != nil {
+	if _, err := t.readRecord(id+".busy", 80); err == nil {
+		return Status{State: "busy", ResourcesReleased: true}, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return Status{}, err
 	}
 	if _, err := t.readFence(id); errors.Is(err, os.ErrNotExist) {
@@ -79,6 +84,19 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 	}
 	if receipt, found, err := t.terminalReceipt(id); err != nil || found {
 		return receipt, err
+	}
+	observeGroup := t.populated
+	if observeGroup == nil {
+		observeGroup = groupPopulated
+	}
+	if _, err := t.readRecord(id+".stop-ack", 32); err == nil {
+		if populated, known := observeGroup(id); !known || populated {
+			return Status{State: "cancelling"}, nil
+		}
+		status := Status{State: "cancelled", ResourcesReleased: true}
+		return status, t.recordTerminal(id, status)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Status{}, err
 	}
 	raw, err := t.Exec(ctx, "/usr/bin/systemctl", "show",
 		"--property=Id,Transient,InvocationID,LoadState,ActiveState,SubState,ControlGroup,Result,ExecMainCode,ExecMainStatus",
@@ -116,19 +134,6 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 		}
 		props["ControlGroup"] = cgroupFor(id)
 	}
-	if args[0] == "cancel" {
-		if group == "" {
-			return Status{State: "cancel_unverified"}, nil
-		}
-		if _, err := t.Exec(ctx, "/usr/bin/systemctl", "stop", "--no-block", unitFor(id)); err != nil {
-			return Status{State: "cancel_unverified"}, nil
-		}
-		return Status{State: "cancelling"}, nil
-	}
-	observeGroup := t.populated
-	if observeGroup == nil {
-		observeGroup = groupPopulated
-	}
 	populated, known := observeGroup(id)
 	if !known {
 		return Status{State: "unknown"}, nil
@@ -138,6 +143,24 @@ func (t Transport) Dispatch(ctx context.Context, args []string) (Status, error) 
 		if err := t.recordTerminal(id, status); err != nil {
 			return Status{}, err
 		}
+		return status, nil
+	}
+	if args[0] == "cancel" {
+		if group == "" || status.State != "running" {
+			return Status{State: "cancel_unverified"}, nil
+		}
+		if err := t.storeOnce(id+".stop-intent", []byte(invocation)); err != nil {
+			return Status{}, err
+		}
+		// Stop is synchronous: acknowledgement proves the exact stop job
+		// settled. An empty cgroup must still be observed independently.
+		if _, err := t.Exec(ctx, "/usr/bin/systemctl", "stop", unitFor(id)); err != nil {
+			return Status{State: "cancel_unverified"}, nil
+		}
+		if err := t.storeOnce(id+".stop-ack", []byte(invocation)); err != nil {
+			return Status{}, err
+		}
+		return Status{State: "cancelling"}, nil
 	}
 	return status, nil
 }
@@ -181,55 +204,79 @@ func (t Transport) readFence(id string) ([]byte, error) {
 	return raw, nil
 }
 
-func (t Transport) fenceStart(id, value string) (bool, error) {
-	fenceMu.Lock()
-	defer fenceMu.Unlock()
+func (t Transport) lockTransport() (*os.File, error) {
 	if err := t.ensurePrivateDir(); err != nil {
-		return false, err
+		return nil, err
 	}
+	fd, err := syscall.Open(filepath.Join(t.StateDir, ".dispatch.lock"), syscall.O_RDWR|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CREAT, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), "browser-dispatch")
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
+		f.Close()
+		return nil, errors.New("unsafe browser dispatch lock")
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("browser broker dispatch already in progress")
+	}
+	return f, nil
+}
+
+func (t Transport) reserveStart(id, value string) (string, error) {
 	if raw, err := t.readFence(id); err == nil {
 		if string(raw) != value {
-			return false, errors.New("browser job id already reserved for different input")
+			return "", errors.New("browser job id already reserved for different input")
 		}
-		return true, nil
+		return "start_unverified", nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return "", err
+	}
+	if raw, err := t.readRecord(id+".busy", 80); err == nil {
+		if string(raw) != value {
+			return "", errors.New("browser job id already reserved for different input")
+		}
+		return "busy", nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	dir, err := os.Open(t.StateDir)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer dir.Close()
 	count := 0
+	occupied := false
 	for {
 		names, err := dir.Readdirnames(128)
 		for _, name := range names {
 			if browser.ValidID(name) {
 				count++
+				_, found, readErr := t.terminalReceipt(name)
+				if readErr != nil {
+					return "", readErr
+				}
+				occupied = occupied || !found
+			} else if base, ok := strings.CutSuffix(name, ".busy"); ok && browser.ValidID(base) {
+				count++
 			}
 		}
 		if count >= maxStartFences {
-			return false, errors.New("browser start fence capacity reached")
+			return "", errors.New("browser start fence capacity reached")
 		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return false, err
+			return "", err
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(t.StateDir, id), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return false, err
+	if occupied {
+		return "busy", t.storeOnce(id+".busy", []byte(value))
 	}
-	defer f.Close()
-	if _, err := f.WriteString(value); err != nil {
-		return false, err
-	}
-	if err := f.Sync(); err != nil {
-		return false, err
-	}
-	return false, dir.Sync()
+	return "", t.storeOnce(id, []byte(value))
 }
 
 func groupPopulated(id string) (bool, bool) {

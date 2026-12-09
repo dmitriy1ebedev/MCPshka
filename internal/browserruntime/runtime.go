@@ -83,7 +83,11 @@ func decode(raw json.RawMessage) (browserjob.Request, error) {
 }
 
 func (r *Runtime) broker(args ...string) (browserjob.Status, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	budget := 5 * time.Second
+	if len(args) > 0 && args[0] == "cancel" {
+		budget = 9 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	raw, err := r.call(ctx, "browser-job", args...)
 	if err != nil {
@@ -105,7 +109,7 @@ func (r *Runtime) Start(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if status.State != "accepted" {
+	if status.State != "accepted" && status.State != "busy" {
 		return errors.New("browser launch unverified; do not resubmit")
 	}
 	return nil
@@ -134,6 +138,14 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 	}
 	if !s.ResourcesReleased {
 		return jobs.ExternalObservation{State: jobs.Unknown, Error: "browser service completion not proven"}, nil
+	}
+	if s.State == "cancelled" {
+		code := 130
+		return jobs.ExternalObservation{State: jobs.Cancelled, ExitCode: &code, ResourcesReleased: true}, nil
+	}
+	if s.State == "busy" {
+		code := 75
+		return jobs.ExternalObservation{State: jobs.Failed, ExitCode: &code, ResourcesReleased: true, Error: "browser already running; retry with a new request after it completes"}, nil
 	}
 	if s.State == "timed_out" {
 		// This denotes a verified systemd deadline, not an observed exit code.

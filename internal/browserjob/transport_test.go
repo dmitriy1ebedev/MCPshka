@@ -75,7 +75,7 @@ func TestTransportCancelsOnlyRecordedSibling(t *testing.T) {
 		if args[0] == "show" {
 			return []byte(observedProperties(group, transportInvocation, "active", "running", "success", "0")), nil
 		}
-		if strings.Join(args, " ") != "stop --no-block "+unitFor(transportID) {
+		if strings.Join(args, " ") != "stop "+unitFor(transportID) {
 			t.Fatalf("unexpected stop: %v", args)
 		}
 		stops++
@@ -199,5 +199,67 @@ func TestTransportRejectsSymlinkReceipt(t *testing.T) {
 	}
 	if got, err := tr.Dispatch(context.Background(), []string{"status", transportID}); err == nil || got.ResourcesReleased {
 		t.Fatalf("symlink was accepted as receipt: %+v %v", got, err)
+	}
+}
+
+func TestTransportOnlyOneActiveThroughLostStartAndCancel(t *testing.T) {
+	dir := t.TempDir()
+	populated := true
+	stopLost := true
+	visible := true
+	starts := 0
+	tr := Transport{
+		StateDir: dir,
+		Exec: func(_ context.Context, bin string, args ...string) ([]byte, error) {
+			if bin == "/usr/bin/systemd-run" {
+				starts++
+				return nil, errors.New("lost start response")
+			}
+			if args[0] == "show" {
+				if !visible {
+					return nil, errors.New("unit not found")
+				}
+				return []byte(observedProperties(cgroupFor(transportID), transportInvocation, "active", "running", "success", "0")), nil
+			}
+			if args[0] != "stop" || len(args) != 2 || args[1] != unitFor(transportID) {
+				t.Fatalf("incorrect cancel: %v", args)
+			}
+			if _, err := os.Stat(filepath.Join(dir, transportID+".stop-intent")); err != nil {
+				t.Fatal("sent stop before persisting intent")
+			}
+			if stopLost {
+				return nil, errors.New("lost stop response")
+			}
+			return nil, nil
+		},
+		populated: func(string) (bool, bool) { return populated, true },
+	}
+	ctx := context.Background()
+	check := func(want string, released bool, args ...string) {
+		t.Helper()
+		got, err := tr.Dispatch(ctx, args)
+		if err != nil || got.State != want || got.ResourcesReleased != released {
+			t.Fatalf("expected %s, got %+v %v", want, got, err)
+		}
+	}
+	pin := strings.Repeat("a", 64)
+	check("start_unverified", false, "start", transportID, pin, "40")
+	other := "1123456789abcdef"
+	check("busy", false, "start", other, pin, "40")
+	check("busy", true, "status", other)
+	check("cancel_unverified", false, "cancel", transportID)
+	visible, populated = false, false
+	check("unknown", false, "status", transportID)
+	check("busy", false, "start", "2123456789abcdef", pin, "40")
+	visible, populated, stopLost = true, true, false
+	check("cancelling", false, "cancel", transportID)
+	visible = false
+	check("cancelling", false, "status", transportID)
+	populated = false
+	check("cancelled", true, "status", transportID)
+	check("busy", false, "start", other, pin, "40") // Old rejected ID cannot run.
+	check("start_unverified", false, "start", "3123456789abcdef", pin, "40")
+	if starts != 2 {
+		t.Fatalf("expected original and one fresh start, got %d", starts)
 	}
 }

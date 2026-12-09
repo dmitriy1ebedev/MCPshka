@@ -20,7 +20,11 @@ func RunBroker(ctx context.Context, args []string, validateExecutable func(strin
 					return nil, err
 				}
 			}
-			budget, cancel := context.WithTimeout(ctx, 5*time.Second)
+			limit := 5 * time.Second
+			if bin == "/usr/bin/systemctl" && len(argv) > 0 && argv[0] == "stop" {
+				limit = 7 * time.Second
+			}
+			budget, cancel := context.WithTimeout(ctx, limit)
 			defer cancel()
 			cmd := exec.CommandContext(budget, bin, argv...)
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/nonexistent"}

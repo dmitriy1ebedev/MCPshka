@@ -91,7 +91,7 @@ func validTerminal(s Status) bool {
 		return s.ExitCode != nil && *s.ExitCode == 0
 	case "failed":
 		return s.ExitCode != nil && *s.ExitCode >= 1 && *s.ExitCode <= 255
-	case "timed_out":
+	case "timed_out", "cancelled":
 		return s.ExitCode == nil
 	default:
 		return false
