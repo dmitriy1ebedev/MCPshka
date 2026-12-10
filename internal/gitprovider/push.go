@@ -162,6 +162,44 @@ func preflightGitHistory(ctx context.Context, dir string) error {
 	}
 	return nil
 }
+
+// validatePushRemote authorizes only the pinned canonical provider URL.
+// For GitHub-only projects, origin may be the sole registered remote.
+// A configured provider remote always takes precedence, including on mismatch.
+func validatePushRemote(ctx context.Context, dir string, site Site, approvedURL string) error {
+	names, err := runGit(ctx, dir, "", "remote")
+	if err != nil {
+		return errors.New("REMOTE_LIST_FAILED: could not read local Git remotes")
+	}
+	has := func(name string) bool {
+		for _, line := range strings.Split(names, "\n") {
+			if line == name {
+				return true
+			}
+		}
+		return false
+	}
+	name := string(site)
+	if !has(name) {
+		if site != GitHub || !has("origin") {
+			return errors.New("REMOTE_NOT_CONFIGURED: no approved provider remote configured")
+		}
+		name = "origin"
+	}
+	fetchURL, err := runGit(ctx, dir, "", "remote", "get-url", "--all", name)
+	if err != nil {
+		return errors.New("REMOTE_URL_UNAVAILABLE: could not verify the configured fetch URL")
+	}
+	pushURL, err := runGit(ctx, dir, "", "remote", "get-url", "--push", "--all", name)
+	if err != nil {
+		return errors.New("REMOTE_URL_UNAVAILABLE: could not verify the configured push URL")
+	}
+	if fetchURL != approvedURL || pushURL != approvedURL {
+		return errors.New("REMOTE_URL_MISMATCH: expected one exact approved HTTPS fetch and push URL")
+	}
+	return nil
+}
+
 func (c *Client) Push(ctx context.Context, dir, owner, name string) (PushResult, error) {
 	u, err := remoteURL(c.site, owner, name)
 	if err != nil {
@@ -171,12 +209,8 @@ func (c *Client) Push(ctx context.Context, dir, owner, name string) (PushResult,
 	if err := checkWorkdir(dir); err != nil {
 		return result, err
 	}
-	gotURL, err := runGit(ctx, dir, "", "remote", "get-url", string(c.site))
-	if err != nil {
+	if err := validatePushRemote(ctx, dir, c.site, u); err != nil {
 		return result, err
-	}
-	if gotURL != u {
-		return result, errors.New("remote does not match exact approved HTTPS provider repository")
 	}
 	dirty, err := runGit(ctx, dir, "", "status", "--porcelain=v1")
 	if err != nil {

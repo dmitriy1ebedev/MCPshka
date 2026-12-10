@@ -57,6 +57,50 @@ func TestFullHistoryScanBenign(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestResolveProviderPushRemote(t *testing.T) {
+	const approved = "https://github.com/owner/repo.git"
+	const other = "https://github.com/someone/other.git"
+
+	for _, tc := range []struct {
+		name, named, origin, pushURL, extraURL, want string
+		site                                         Site
+	}{
+		{name: "canonical origin fallback", site: GitHub, origin: approved},
+		{name: "named provider wins", site: GitHub, named: approved, origin: other},
+		{name: "named mismatch never falls back", site: GitHub, named: other, origin: approved, want: "REMOTE_URL_MISMATCH"},
+		{name: "origin must match exactly", site: GitHub, origin: other, want: "REMOTE_URL_MISMATCH"},
+		{name: "absent remote", site: GitHub, want: "REMOTE_NOT_CONFIGURED"},
+		{name: "ambiguous origin", site: GitHub, origin: approved, extraURL: other, want: "REMOTE_URL_MISMATCH"},
+		{name: "different push remote", site: GitHub, origin: approved, pushURL: other, want: "REMOTE_URL_MISMATCH"},
+		{name: "no fallback for other providers", site: GitVerse, origin: approved, want: "REMOTE_NOT_CONFIGURED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitFixture(t, dir, "init", "-b", "main")
+			if tc.named != "" {
+				gitFixture(t, dir, "remote", "add", string(tc.site), tc.named)
+			}
+			if tc.origin != "" {
+				gitFixture(t, dir, "remote", "add", "origin", tc.origin)
+			}
+			if tc.pushURL != "" {
+				gitFixture(t, dir, "remote", "set-url", "--push", "origin", tc.pushURL)
+			}
+			if tc.extraURL != "" {
+				gitFixture(t, dir, "remote", "set-url", "--add", "origin", tc.extraURL)
+			}
+			err := validatePushRemote(context.Background(), dir, tc.site, approved)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("approved remote refused: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "https://") {
+				t.Fatalf("want safe error %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestProviderURLAllowlist(t *testing.T) {
 	for _, site := range []Site{GitHub, GitVerse, MosHub} {
 		u, err := remoteURL(site, "owner", "repo")
