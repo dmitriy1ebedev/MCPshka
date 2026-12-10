@@ -46,13 +46,14 @@ type HAInventoryResult struct {
 }
 
 type HAExposureSyncInput struct {
-	Action         string   `json:"action" jsonschema:"plan, apply or restore"`
-	Targets        []string `json:"targets,omitempty" jsonschema:"export entry ids or domains (homekit, yandex_smart_home); default all"`
-	Entities       []string `json:"entities,omitempty" jsonschema:"add exactly these entity ids (they must exist in HA) instead of every wanted Zigbee entity; plan and apply must pass the same list"`
-	Digest         string   `json:"digest,omitempty" jsonschema:"apply: digest of the reviewed plan"`
-	Backup         string   `json:"backup,omitempty" jsonschema:"restore: backup path from apply"`
-	SessionID      string   `json:"admin_session_id,omitempty" jsonschema:"apply/restore: active Face ID session"`
-	IdempotencyKey string   `json:"idempotency_key,omitempty"`
+	Action         string                        `json:"action" jsonschema:"plan, apply or restore"`
+	Targets        []string                      `json:"targets,omitempty" jsonschema:"export entry ids or domains (homekit, yandex_smart_home); default all"`
+	Entities       []string                      `json:"entities,omitempty" jsonschema:"add exactly these entity ids (they must exist in HA) instead of every wanted Zigbee entity; plan and apply must pass the same list"`
+	Replace        *haconfig.ExposureReplacement `json:"replace,omitempty" jsonschema:"optional one-for-one swap; requires explicit target entry IDs, cannot be mixed with entities"`
+	Digest         string                        `json:"digest,omitempty" jsonschema:"apply: digest of the reviewed plan"`
+	Backup         string                        `json:"backup,omitempty" jsonschema:"restore: backup path from apply"`
+	SessionID      string                        `json:"admin_session_id,omitempty" jsonschema:"apply/restore: active Face ID session"`
+	IdempotencyKey string                        `json:"idempotency_key,omitempty"`
 }
 
 type HAExposureSyncResult struct {
@@ -123,15 +124,22 @@ func Register(add func(tooldef.Def), requireAdmin func(context.Context, string) 
 		out.Truncated = out.Total > len(out.Rows)
 		return nil, out, nil
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "ha_exposure_sync", Description: "Incremental export of Zigbee2MQTT devices to existing HomeKit bridges and Yaha Cloud (Alice): plan lists exactly what each target would gain (controllable devices and useful sensors; never config/diagnostic, disabled or hidden entities; existing entries untouched; a second run adds nothing) with a digest and switch/light warnings; apply (Face ID session + digest) backs up every list, saves through the integrations' own options flows, re-reads to verify and restores all on any failure; restore puts a backup back. Never creates bridges or touches other settings.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAExposureSyncInput) (*mcp.CallToolResult, HAExposureSyncResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "ha_exposure_sync", Description: "Incremental export of Zigbee2MQTT devices to existing HomeKit bridges and Yaha Cloud (Alice): plan lists exactly what each target would gain (controllable devices and useful sensors; never config/diagnostic, disabled or hidden entities; default keeps existing entries; replace swaps one explicitly selected pair, may change external accessory identity) with a digest and switch/light warnings; apply (Face ID session + digest) backs up every list, saves through the integrations' own options flows, re-reads to verify and restores all on any failure; restore puts a backup back. Never creates bridges or touches other settings.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAExposureSyncInput) (*mcp.CallToolResult, HAExposureSyncResult, error) {
 		var out HAExposureSyncResult
+		var replacements []haconfig.ExposureReplacement
+		if in.Replace != nil {
+			if in.Action == "restore" {
+				return nil, out, errors.New("restore accepts a backup, not a replacement")
+			}
+			replacements = append(replacements, *in.Replace)
+		}
 		switch in.Action {
 		case "plan":
 			inv, err := haconfig.Load(ctx, api)
 			if err != nil {
 				return nil, out, err
 			}
-			p, err := haconfig.Plan(inv, in.Targets, in.Entities)
+			p, err := haconfig.Plan(inv, in.Targets, in.Entities, replacements...)
 			out.Plan = &p
 			return nil, out, err
 		case "apply", "restore":
@@ -143,7 +151,7 @@ func Register(add func(tooldef.Def), requireAdmin func(context.Context, string) 
 				out.Restored, err = haconfig.Restore(ctx, api, in.Backup)
 				return nil, out, err
 			}
-			res, err := haconfig.Apply(ctx, api, in.Digest, in.Targets, in.Entities)
+			res, err := haconfig.Apply(ctx, api, in.Digest, in.Targets, in.Entities, replacements...)
 			out.Apply = &res
 			return nil, out, err
 		}

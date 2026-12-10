@@ -189,6 +189,77 @@ func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestReplaceExportIsExactAndRollsBack(t *testing.T) {
+	f := newFake(t)
+	in, err := Load(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := ExposureReplacement{From: "light.old", To: "light.tuya"}, []string{"hk", "ya"}
+	if _, err := Plan(in, []string{"homekit"}, nil, from); err == nil {
+		t.Fatal("domain selector is not an explicit entry")
+	}
+	if _, err := Plan(in, []string{"hk", "missing"}, nil, from); err == nil {
+		t.Fatal("missing explicit entry silently skipped")
+	}
+	if _, err := Plan(in, to, []string{"light.new"}, from); err == nil {
+		t.Fatal("replacement mixed with additive selection")
+	}
+	p, err := Plan(in, to, nil, from)
+	if err != nil || len(p.Targets) != 2 || f.saves != 0 {
+		t.Fatalf("plan %+v, error %v, saves %d", p, err, f.saves)
+	}
+	for _, v := range p.Targets {
+		if !slices.Equal(v.Add, []string{"light.tuya"}) || !slices.Equal(v.Remove, []string{"light.old"}) {
+			t.Fatalf("unexpected planned diff: %+v", v)
+		}
+	}
+	f.lists["ya"] = []string{"light.old", "switch.wall"}
+	if _, err := Apply(t.Context(), f, p.Digest, to, nil, from); err == nil || f.saves != 0 {
+		t.Fatal("stale plan was not rejected before writes")
+	}
+	f.lists["ya"] = []string{"light.old", "sensor.t"}
+	f.failSave["ya"] = true
+	res, err := Apply(t.Context(), f, p.Digest, to, nil, from)
+	if err == nil || !slices.Equal(f.lists["hk"], []string{"light.old"}) || !slices.Equal(res.Restored["hk"], []string{"light.old"}) {
+		t.Fatalf("first target must be restored on second target failure: %+v, %v", res, err)
+	}
+	f.failSave["ya"] = false
+	res, err = Apply(t.Context(), f, p.Digest, to, nil, from)
+	if err != nil || !res.Verified["hk"] || !res.Verified["ya"] ||
+		!slices.Equal(f.lists["hk"], []string{"light.tuya"}) ||
+		!slices.Equal(f.lists["ya"], []string{"light.tuya", "sensor.t"}) {
+		t.Fatalf("replacement not exact: lists %v, result %+v, err %v", f.lists, res, err)
+	}
+	f.lists["hk"] = []string{"light.tuya", "switch.wall"}
+	if _, err := Restore(t.Context(), f, res.Backup); err == nil ||
+		!slices.Equal(f.lists["hk"], []string{"light.tuya", "switch.wall"}) {
+		t.Fatalf("restore clobbered an unrelated edit: lists %v, error %v", f.lists, err)
+	}
+	f.lists["hk"] = []string{"light.tuya"}
+	if _, err := Restore(t.Context(), f, res.Backup); err != nil ||
+		!slices.Equal(f.lists["hk"], []string{"light.old"}) ||
+		!slices.Equal(f.lists["ya"], []string{"light.old", "sensor.t"}) {
+		t.Fatalf("backup restore failed: lists %v, error %v", f.lists, err)
+	}
+}
+
+func TestReplaceExportRejectsUnavailableSelections(t *testing.T) {
+	in := Inventory{
+		Rows:    []Row{{Entity: "light.old"}, {Entity: "light.new"}, {Entity: "light.hidden", Hidden: true}, {Entity: "light.disabled", Disabled: true}},
+		Exports: []Export{{EntryID: "hk", Domain: "homekit", Entities: []string{"light.old", "light.new"}}},
+	}
+	for _, pair := range []ExposureReplacement{
+		{From: "light.old", To: "light.new"}, {From: "light.old", To: "light.hidden"},
+		{From: "light.old", To: "light.disabled"}, {From: "light.old", To: "sensor.missing"},
+		{From: "light.missing", To: "light.new"},
+	} {
+		if _, err := Plan(in, []string{"hk"}, nil, pair); err == nil {
+			t.Fatalf("accepted unsafe replacement: %+v", pair)
+		}
+	}
+}
+
 func TestApplyRollsBackOnFailure(t *testing.T) {
 	f := newFake(t)
 	in, _ := Load(t.Context(), f)

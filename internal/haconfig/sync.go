@@ -11,11 +11,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 // BackupDir holds export lists and entity names as they were before a change.
 var BackupDir = "/var/lib/mcpshka/ha-backups"
+
+var exportMutation sync.Mutex
 
 // Device types users control, and the sensors worth exporting.
 var (
@@ -37,11 +40,71 @@ func Wanted(r Row) bool {
 	return (domain == "sensor" || domain == "binary_sensor") && usefulSensors[r.DeviceClass]
 }
 
+type ExposureReplacement struct {
+	From string `json:"from" jsonschema:"existing exported entity to remove"`
+	To   string `json:"to" jsonschema:"existing enabled entity to export instead"`
+}
+
+// planReplacement changes exactly one member of every explicitly selected list.
+func planReplacement(in Inventory, targets, only []string, r ExposureReplacement) (SyncPlan, error) {
+	var p SyncPlan
+	const hint = "replacement can change client accessory IDs and break existing scenes; list rollback cannot restore client-side associations"
+	var from, to *Row
+	for i := range in.Rows {
+		row := &in.Rows[i]
+		if row.Entity == r.From {
+			from = row
+		}
+		if row.Entity == r.To {
+			to = row
+		}
+	}
+	a, _, aOK := strings.Cut(r.From, ".")
+	b, _, bOK := strings.Cut(r.To, ".")
+	if from == nil || to == nil || !aOK || !bOK || a == "" || a != b || r.From == r.To ||
+		to.Disabled || to.Hidden || to.Category != "" {
+		return p, errors.New("replacement requires distinct existing same-domain entities and an enabled visible destination")
+	}
+	if len(only) != 0 || len(targets) == 0 || len(targets) != len(uniqueSorted(targets)) {
+		return p, errors.New("replacement requires explicit unique export entry IDs and no additive entities")
+	}
+	before := map[string][]string{}
+	for _, id := range uniqueSorted(targets) {
+		i := slices.IndexFunc(in.Exports, func(ex Export) bool { return ex.EntryID == id })
+		if i < 0 {
+			return p, fmt.Errorf("unknown or unloaded export entry %q", id)
+		}
+		ex := in.Exports[i]
+		if _, ok := Routes[ex.Domain]; ex.Error != "" || !ok {
+			return p, fmt.Errorf("unreadable export entry %q", id)
+		}
+		if !slices.Contains(ex.Entities, r.From) || slices.Contains(ex.Entities, r.To) {
+			return p, fmt.Errorf("export entry %q must contain only the old member of the pair", id)
+		}
+		before[id] = uniqueSorted(ex.Entities)
+		p.Targets = append(p.Targets, TargetPlan{
+			EntryID: id, Domain: ex.Domain, Title: ex.Title, Keep: len(before[id]) - 1,
+			Add: []string{r.To}, Remove: []string{r.From},
+		})
+	}
+	p.Warnings = []string{hint}
+	raw, _ := json.Marshal(struct {
+		Mode       string
+		Pair       ExposureReplacement
+		Targets    []TargetPlan
+		Before     map[string][]string
+		Identities [4]string
+	}{"ha-exposure-replacement-v1", r, p.Targets, before, [4]string{from.Platform, from.DeviceID, to.Platform, to.DeviceID}})
+	p.Digest = digest(raw)
+	return p, nil
+}
+
 type TargetPlan struct {
 	EntryID string   `json:"entry_id"`
 	Title   string   `json:"title"`
 	Domain  string   `json:"domain"`
 	Add     []string `json:"add"`
+	Remove  []string `json:"remove,omitempty"`
 	Keep    int      `json:"keep"`
 	// Stale lists exported entities Home Assistant no longer has (renamed or
 	// removed devices): reported, never removed automatically.
@@ -59,8 +122,14 @@ type SyncPlan struct {
 // Plan adds missing entities to each target: by default every Wanted
 // Zigbee entity; with only set, exactly those entities (the owner's choice,
 // they must exist in Home Assistant) and nothing else.
-func Plan(in Inventory, targets, only []string) (SyncPlan, error) {
+func Plan(in Inventory, targets, only []string, replace ...ExposureReplacement) (SyncPlan, error) {
+	if len(replace) == 1 {
+		return planReplacement(in, targets, only, replace[0])
+	}
 	var p SyncPlan
+	if len(replace) > 1 {
+		return p, errors.New("only one replacement is allowed")
+	}
 	known := map[string]bool{}
 	for _, r := range in.Rows {
 		known[r.Entity] = true
@@ -138,9 +207,10 @@ func Plan(in Inventory, targets, only []string) (SyncPlan, error) {
 }
 
 type Backup struct {
-	At      time.Time           `json:"at"`
-	Exports map[string][]string `json:"exports"`
-	Path    string              `json:"path"`
+	At       time.Time           `json:"at"`
+	Exports  map[string][]string `json:"exports"`
+	Expected map[string][]string `json:"expected,omitempty"`
+	Path     string              `json:"path"`
 }
 
 func saveBackup(b Backup) (string, error) {
@@ -153,23 +223,26 @@ func saveBackup(b Backup) (string, error) {
 }
 
 type ApplyResult struct {
-	Backup   string              `json:"backup"`
-	Applied  []TargetPlan        `json:"applied"`
-	Verified map[string]bool     `json:"verified"`
-	Restored map[string][]string `json:"restored,omitempty"`
-	Error    string              `json:"error,omitempty"`
+	Backup          string              `json:"backup"`
+	Applied         []TargetPlan        `json:"applied"`
+	Verified        map[string]bool     `json:"verified"`
+	Restored        map[string][]string `json:"restored,omitempty"`
+	Error           string              `json:"error,omitempty"`
+	RollbackPending []string            `json:"rollback_pending,omitempty"`
 }
 
 // Apply backs up every target list, adds exactly the planned entities and
 // re-reads each list to verify; any failure restores all targets from the
 // backup. The plan digest must match a fresh plan, so a stale plan never runs.
-func Apply(ctx context.Context, api API, digestWant string, targets, only []string) (ApplyResult, error) {
+func Apply(ctx context.Context, api API, digestWant string, targets, only []string, replace ...ExposureReplacement) (ApplyResult, error) {
+	exportMutation.Lock()
+	defer exportMutation.Unlock()
 	var res ApplyResult
 	in, err := Load(ctx, api)
 	if err != nil {
 		return res, err
 	}
-	p, err := Plan(in, targets, only)
+	p, err := Plan(in, targets, only, replace...)
 	if err != nil {
 		return res, err
 	}
@@ -186,6 +259,12 @@ func Apply(ctx context.Context, api API, digestWant string, targets, only []stri
 			}
 		}
 	}
+	if len(replace) != 0 {
+		b.Expected = map[string][]string{}
+		for _, t := range p.Targets {
+			b.Expected[t.EntryID] = desiredList(b.Exports[t.EntryID], t)
+		}
+	}
 	if res.Backup, err = saveBackup(b); err != nil {
 		return res, err
 	}
@@ -193,10 +272,40 @@ func Apply(ctx context.Context, api API, digestWant string, targets, only []stri
 	fail := func(e error) (ApplyResult, error) {
 		res.Error = e.Error()
 		res.Restored = map[string][]string{}
-		for _, t := range res.Applied {
-			if _, rerr := SetExport(ctx, api, t.EntryID, Routes[t.Domain], b.Exports[t.EntryID]); rerr == nil {
-				res.Restored[t.EntryID] = b.Exports[t.EntryID]
+		recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
+		for i := len(res.Applied) - 1; i >= 0; i-- {
+			t := res.Applied[i]
+			before := b.Exports[t.EntryID]
+			r := Routes[t.Domain]
+			if len(t.Remove) != 0 {
+				current, err := ReadExport(recoverCtx, api, t.EntryID, r)
+				if err != nil {
+					res.RollbackPending = append(res.RollbackPending, t.EntryID)
+					continue
+				}
+				if slices.Equal(uniqueSorted(current), uniqueSorted(before)) {
+					res.Restored[t.EntryID] = before
+					continue
+				}
+				// Do not clobber an unrelated edit made after the operation.
+				if _, err := setExportChecked(recoverCtx, api, t.EntryID, r, desiredList(before, t), before); err != nil {
+					res.RollbackPending = append(res.RollbackPending, t.EntryID)
+					continue
+				}
+			} else if _, err := SetExport(recoverCtx, api, t.EntryID, r, before); err != nil {
+				res.RollbackPending = append(res.RollbackPending, t.EntryID)
+				continue
 			}
+			got, err := ReadExport(recoverCtx, api, t.EntryID, r)
+			if err == nil && slices.Equal(uniqueSorted(got), uniqueSorted(before)) {
+				res.Restored[t.EntryID] = before
+			} else {
+				res.RollbackPending = append(res.RollbackPending, t.EntryID)
+			}
+		}
+		if len(replace) != 0 {
+			return res, fmt.Errorf("%w (backup: %s; rollback pending: %v)", e, res.Backup, res.RollbackPending)
 		}
 		return res, e
 	}
@@ -204,10 +313,20 @@ func Apply(ctx context.Context, api API, digestWant string, targets, only []stri
 		if len(t.Add) == 0 {
 			continue
 		}
+		before := b.Exports[t.EntryID]
+		want := desiredList(before, t)
 		res.Applied = append(res.Applied, t)
-		want := append(slices.Clone(b.Exports[t.EntryID]), t.Add...)
-		if _, err := SetExport(ctx, api, t.EntryID, Routes[t.Domain], want); err != nil {
-			return fail(err)
+		var writeErr error
+		if len(t.Remove) != 0 {
+			_, writeErr = setExportChecked(ctx, api, t.EntryID, Routes[t.Domain], before, want)
+		} else {
+			_, writeErr = SetExport(ctx, api, t.EntryID, Routes[t.Domain], want)
+		}
+		if writeErr != nil {
+			if errors.Is(writeErr, errExportChanged) {
+				res.Applied = res.Applied[:len(res.Applied)-1]
+			}
+			return fail(writeErr)
 		}
 		got, err := ReadExport(ctx, api, t.EntryID, Routes[t.Domain])
 		if err != nil || !slices.Equal(uniqueSorted(got), uniqueSorted(want)) {
@@ -218,8 +337,15 @@ func Apply(ctx context.Context, api API, digestWant string, targets, only []stri
 	return res, nil
 }
 
+func desiredList(before []string, t TargetPlan) []string {
+	want := slices.DeleteFunc(slices.Clone(before), func(e string) bool { return slices.Contains(t.Remove, e) })
+	return uniqueSorted(append(want, t.Add...))
+}
+
 // Restore puts every export list of a backup file back.
 func Restore(ctx context.Context, api API, path string) (map[string][]string, error) {
+	exportMutation.Lock()
+	defer exportMutation.Unlock()
 	if filepath.Dir(path) != BackupDir {
 		return nil, errors.New("backup must be one of " + BackupDir)
 	}
@@ -241,10 +367,31 @@ func Restore(ctx context.Context, api API, path string) (map[string][]string, er
 		if !ok {
 			continue
 		}
-		if _, err := SetExport(ctx, api, e.EntryID, Routes[e.Domain], list); err != nil {
+		r, ok := Routes[e.Domain]
+		if !ok {
+			return done, fmt.Errorf("unsupported restore entry %q", e.EntryID)
+		}
+		if expected, guarded := b.Expected[e.EntryID]; guarded {
+			current, err := ReadExport(ctx, api, e.EntryID, r)
+			if err != nil {
+				return done, err
+			}
+			if !slices.Equal(uniqueSorted(current), uniqueSorted(list)) {
+				if _, err := setExportChecked(ctx, api, e.EntryID, r, expected, list); err != nil {
+					return done, err
+				}
+				got, err := ReadExport(ctx, api, e.EntryID, r)
+				if err != nil || !slices.Equal(uniqueSorted(got), uniqueSorted(list)) {
+					return done, fmt.Errorf("restore not verified for entry %q", e.EntryID)
+				}
+			}
+		} else if _, err := SetExport(ctx, api, e.EntryID, r, list); err != nil {
 			return done, err
 		}
 		done[e.EntryID] = list
+	}
+	if len(b.Expected) != 0 && len(done) != len(b.Expected) {
+		return done, errors.New("one or more exact backup targets could not be restored")
 	}
 	return done, nil
 }

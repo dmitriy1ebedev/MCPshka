@@ -80,7 +80,7 @@ func entityList(v any) []string {
 // walk drives the flow to the target step. With change nil it aborts there
 // (read-only); otherwise it submits the target with entities = change(old)
 // and every other value unchanged. It returns the list found before.
-func walk(ctx context.Context, api API, entry string, r Route, change func([]string) []string) ([]string, error) {
+func walk(ctx context.Context, api API, entry string, r Route, change func([]string) ([]string, error)) ([]string, error) {
 	var s flowStep
 	if err := api.REST(ctx, "POST", flowPath, map[string]string{"handler": entry}, &s); err != nil {
 		return nil, err
@@ -109,7 +109,11 @@ func walk(ctx context.Context, api API, entry string, r Route, change func([]str
 			if change == nil {
 				return old, nil
 			}
-			vals["entities"] = change(slices.Clone(old))
+			list, err := change(slices.Clone(old))
+			if err != nil {
+				return old, err
+			}
+			vals["entities"] = list
 			var done flowStep
 			submitted = true
 			if err := api.REST(ctx, "POST", flowPath+"/"+s.FlowID, vals, &done); err != nil {
@@ -156,7 +160,21 @@ func ReadExport(ctx context.Context, api API, entry string, r Route) ([]string, 
 // SetExport replaces the list with want (sorted, unique) and returns the old one.
 func SetExport(ctx context.Context, api API, entry string, r Route, want []string) ([]string, error) {
 	want = uniqueSorted(want)
-	return walk(ctx, api, entry, r, func([]string) []string { return want })
+	return walk(ctx, api, entry, r, func([]string) ([]string, error) { return want, nil })
+}
+
+var errExportChanged = errors.New("export list changed since review; nothing saved for this entry")
+
+// setExportChecked compares the current choices in the same options flow
+// before submission, so a stale list is not silently overwritten.
+func setExportChecked(ctx context.Context, api API, entry string, r Route, before, want []string) ([]string, error) {
+	before, want = uniqueSorted(before), uniqueSorted(want)
+	return walk(ctx, api, entry, r, func(old []string) ([]string, error) {
+		if !slices.Equal(uniqueSorted(old), before) {
+			return nil, errExportChanged
+		}
+		return want, nil
+	})
 }
 
 func uniqueSorted(s []string) []string {
