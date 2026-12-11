@@ -37,7 +37,7 @@ func TestMCP360SnapshotRequiresBoundReceipt(t *testing.T) {
 
 func TestMCP360ComplaintReturnsOnlyBoundRouterEvidence(t *testing.T) {
 	const clients = `{"ok":true,"result":[{"name":"Venta","ip":"192.168.3.8","mac":"02:00:00:00:00:08"},{"name":"Venta 2","ip":"192.168.3.9","mac":"02:00:00:00:00:09"}]}`
-	const history = `{"ok":true,"router_log_state":"OK","router_log":["2026-12-11 10:56:11 DHCPC INFO ack 02:00:00:00:00:08 alpha","2026-12-11 10:56:12 WIFI info disconnect 02-00-00-00-00-08 password=secret","2026-12-11 10:56:13 WIFI info disconnect 02-00-00-00-00-09 nearby"],"result":[{"at":"2026-12-11T06:53:00Z","form":"5g","state":"VERIFIED","keys":["ssid"]},{"at":"2026-12-11T06:54:00Z","form":"2g","state":"VERIFIED","keys":["channel","key"]},{"at":"2026-12-11T06:58:00Z","form":"2g","state":"REVERTED","keys":["channel"]}]}`
+	const history = `{"ok":true,"router_log_state":"OK","router_log":["2026-12-11 10:56:11 DHCPC INFO ack 02:00:00:00:00:08 alpha","2026-12-11 10:56:12 WIFI info disconnect 02-00-00-00-00-08 password=secret","2026-12-11 10:56:13 WIFI info disconnect 02-00-00-00-00-09 nearby","2026-12-11 10:56:14 WIFI info failed to disconnect 02-00-00-00-00-08","2026-12-11 10:56:15 WIFI info disconnect 02-00-00-00-00-08 timeout"],"result":[{"at":"2026-12-11T06:53:00Z","form":"5g","state":"VERIFIED","keys":["ssid"]},{"at":"2026-12-11T06:54:00Z","form":"2g","state":"VERIFIED","keys":["channel","key"]},{"at":"2026-12-11T06:58:00Z","form":"2g","state":"REVERTED","keys":["channel"]}]}`
 	var calls []string
 	out, err := readComplaint(context.Background(), "Venta", func(ctx context.Context, in Input) (json.RawMessage, error) {
 		calls = append(calls, in.Action)
@@ -55,7 +55,7 @@ func TestMCP360ComplaintReturnsOnlyBoundRouterEvidence(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, value)
 		}
 	}
-	for _, unwanted := range []string{"secret", "alpha", "nearby", "06:53:00", "10:56:13", "06:58:00"} {
+	for _, unwanted := range []string{"secret", "alpha", "nearby", "06:53:00", "10:56:13", "10:56:14", "10:56:15", "06:58:00"} {
 		if strings.Contains(value, unwanted) {
 			t.Fatalf("unbound or raw evidence %q appeared in %s", unwanted, value)
 		}

@@ -29,8 +29,8 @@ type routerEvent struct {
 }
 
 var routerEventPrefix = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(WLAN|WIFI|WIRELESS|AP)\b`)
-var disconnectWords = regexp.MustCompile(`\b(disassoc(?:iated|iation)?|deauth(?:enticated|entication)?|disconnect(?:ed)?)\b`)
-var connectWords = regexp.MustCompile(`\b(assoc(?:iated|iation)?|connect(?:ed)?)\b`)
+var wifiAction = regexp.MustCompile(`^(?:info|notice)\s+(?:\[[0-9]+\]\s+)?(?:(?:sta|station|client)\s+)?(disassoc(?:iated|iation)?|deauth(?:enticated|entication)?|disconnect(?:ed)?|assoc(?:iated|iation)?|connect(?:ed)?)\s+([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})(?:\s|$|[:,;])`)
+var failedAction = regexp.MustCompile(`\b(failed|failure|refused|denied|trying|retry|not|cannot|timeout|pending)\b`)
 
 func readComplaint(ctx context.Context, target string, read func(context.Context, Input) (json.RawMessage, error)) (json.RawMessage, error) {
 	clients, clientErr := read(ctx, Input{Action: "router clients"})
@@ -137,26 +137,18 @@ func wifiEvent(raw, mac string) (routerEvent, bool) {
 	if prefix == nil || len(raw) > 1024 {
 		return routerEvent{}, false
 	}
-	body := strings.ToLower(raw[len(prefix[0]):])
-	matched := false
-	for _, token := range strings.FieldsFunc(body, func(c rune) bool {
-		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c == ':' || c == '-')
-	}) {
-		address, err := net.ParseMAC(strings.Trim(token, ":"))
-		if err == nil && address.String() == mac {
-			matched = true
-			break
-		}
-	}
-	if !matched {
+	body := strings.ToLower(strings.TrimSpace(raw[len(prefix[0]):]))
+	action := wifiAction.FindStringSubmatch(body)
+	if action == nil || failedAction.MatchString(body) {
 		return routerEvent{}, false
 	}
-	switch {
-	case disconnectWords.MatchString(body):
-		return routerEvent{RouterTime: prefix[1], Kind: "DISCONNECTED"}, true
-	case connectWords.MatchString(body):
-		return routerEvent{RouterTime: prefix[1], Kind: "CONNECTED"}, true
-	default:
+	address, err := net.ParseMAC(action[2])
+	if err != nil || address.String() != mac {
 		return routerEvent{}, false
 	}
+	kind := "CONNECTED"
+	if strings.HasPrefix(action[1], "dis") || strings.HasPrefix(action[1], "deauth") {
+		kind = "DISCONNECTED"
+	}
+	return routerEvent{RouterTime: prefix[1], Kind: kind}, true
 }
