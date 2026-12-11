@@ -14,7 +14,7 @@ import (
 func TestShipRejectsArchitectureBeforeCI(t *testing.T) {
 	for _, found := range []bool{false, true} {
 		in := IntegrationShipInput{Path: "/root/repos/mcpshka", Branch: "candidate", Commit: strings.Repeat("a", 40), AdminSessionID: "admin", Evidence: "auto"}
-		env := Env{Architecture: func(_ context.Context, repo, target, commit string) error {
+		env := Env{Now: time.Now, Architecture: func(_ context.Context, repo, target, commit string) error {
 			if repo != in.Path || target != "main" || commit != in.Commit {
 				t.Fatalf("wrong preflight identity: %s %s %s", repo, target, commit)
 			}
@@ -23,6 +23,17 @@ func TestShipRejectsArchitectureBeforeCI(t *testing.T) {
 		env.Head = func(context.Context, string, string) (string, error) { return strings.Repeat("b", 40), nil }
 		env.Roadmap = func(string) (string, error) { return strings.Repeat("c", 64), nil }
 		call := func(_ context.Context, tool string, _ map[string]any) (map[string]any, error) {
+			if !found {
+				switch tool {
+				case "forge_ci":
+					return map[string]any{"id": "plan-job"}, nil
+				case "job_wait":
+					return nil, nil
+				case "job_output":
+					body, _ := json.Marshal(map[string]string{"commit": in.Commit, "export_digest": strings.Repeat("c", 64)})
+					return map[string]any{"text": string(body)}, nil
+				}
+			}
 			if tool == "integration_enqueue" && !found {
 				return map[string]any{}, nil
 			}
@@ -116,5 +127,43 @@ func TestShipAutoUsesFencedDistributedEvidence(t *testing.T) {
 	})
 	if err != nil || out.Stage != "READY_FOR_APPROVAL" || out.ShardTable != table {
 		t.Fatalf("%+v, %v", out, err)
+	}
+}
+
+func TestShipStopsExactPolicyRefusalBeforeAdmission(t *testing.T) {
+	in := IntegrationShipInput{Path: "/root/repos/mcpshka", Branch: "candidate", Commit: strings.Repeat("a", 40), AdminSessionID: "admin", Evidence: "auto"}
+	for _, tc := range []struct{ name, code, commit, stage string }{
+		{"policy refusal", "DISTRIBUTED_EXPORT_POLICY_REFUSED", in.Commit, "CI_EXPORT_REJECTED"},
+		{"generic hold", "DISTRIBUTED_PLAN_REFUSED", in.Commit, "CI_HOLD"},
+		{"wrong commit", "DISTRIBUTED_EXPORT_POLICY_REFUSED", strings.Repeat("b", 40), "CI_HOLD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := Env{Now: time.Now,
+				Head:    func(context.Context, string, string) (string, error) { return strings.Repeat("d", 40), nil },
+				Roadmap: func(string) (string, error) { return strings.Repeat("e", 64), nil },
+			}
+			out, err := Step(context.Background(), env, in, func(_ context.Context, tool string, args map[string]any) (map[string]any, error) {
+				switch tool {
+				case "integration_status":
+					return map[string]any{"found": false}, nil
+				case "forge_ci":
+					if args["mode"] != "plan" || args["commit"] != in.Commit {
+						t.Fatalf("expected read-only plan: %v", args)
+					}
+					return map[string]any{"id": "plan-job"}, nil
+				case "job_wait":
+					return nil, nil
+				case "job_output":
+					body, _ := json.Marshal(map[string]string{"state": "HOLD", "code": tc.code, "commit": tc.commit, "detail": "audit report"})
+					return map[string]any{"text": string(body)}, nil
+				default:
+					t.Fatalf("unexpected effect: %s", tool)
+					return nil, nil
+				}
+			})
+			if err != nil || out.Stage != tc.stage || out.Commit != in.Commit {
+				t.Fatalf("result %+v, error %v", out, err)
+			}
+		})
 	}
 }

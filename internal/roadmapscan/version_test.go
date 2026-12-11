@@ -44,7 +44,8 @@ func TestVersionHeadingShapes(t *testing.T) {
 		"### 0.19.9 - дефис":    "0.19.9",
 		"## 0.19.9 — уровень 2": "",
 		"### 0.19.9 без тире":   "",
-		"### 1.0.0 — не ноль":   "",
+		"### 1.0.0 — выпуск":    "1.0.0",
+		"### 2.1.x — Engines":   "2.1.x",
 	} {
 		if got := SectionID(line); got != want {
 			t.Errorf("SectionID(%q) = %q, want %q", line, got, want)

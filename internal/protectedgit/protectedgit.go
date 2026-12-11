@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"io"
+	"log/slog"
 	"mcpshka/internal/failure"
 	"os"
 	"path/filepath"
@@ -21,6 +22,11 @@ import (
 
 // ErrHold is the executor HOLD sentinel.
 var ErrHold = failure.ErrHold
+
+const (
+	protectedTreeLimit = 100000
+	protectedTreeWarn  = 50000
+)
 
 // VerifyStorage is a prerequisite, not admission authority.
 // It does not prove that an old writer has no inherited writable descriptors.
@@ -59,30 +65,41 @@ func VerifyStorage(ctx context.Context, commonDir string, device, inode uint64) 
 	if unix.Fstat(fd, &st) != nil || uint64(st.Dev) != device || st.Ino != inode {
 		return ErrHold
 	}
-	remaining := 100000
+	remaining := protectedTreeLimit
 	return scanProtectedGitFD(ctx, fd, 0, uint64(st.Dev), &remaining, 0)
 }
 
 // The owner argument is private so unprivileged tests can exercise real kernel
 // metadata. The production entry above always requires root ownership.
 func ScanTree(ctx context.Context, path string, owner uint32, limit int) error {
+	_, err := scanTreeUsage(ctx, path, owner, limit)
+	return err
+}
+
+func scanTreeUsage(ctx context.Context, path string, owner uint32, limit int) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
-	if limit < 1 || limit > 100000 {
-		return ErrHold
+	if limit < 1 || limit > protectedTreeLimit {
+		return 0, ErrHold
 	}
 	fd, err := unix.Open(path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return ErrHold
+		return 0, ErrHold
 	}
 	defer unix.Close(fd)
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil {
-		return ErrHold
+		return 0, ErrHold
 	}
-	return scanProtectedGitFD(ctx, fd, owner, uint64(st.Dev), &limit, 0)
+	remaining := limit
+	if err := scanProtectedGitFD(ctx, fd, owner, uint64(st.Dev), &remaining, 0); err != nil {
+		return 0, err
+	}
+	return limit - remaining, nil
 }
+
+func shouldWarnHeadroom(entries int) bool { return entries >= protectedTreeWarn }
 
 func scanProtectedGitFD(ctx context.Context, fd int, owner uint32, device uint64, remaining *int, depth int) error {
 	if err := ctx.Err(); err != nil {
@@ -164,8 +181,14 @@ func Inspect(ctx context.Context, path string, owner uint32, device, inode uint6
 	if ok && time.Since(at) < inspectTTL {
 		return ctx.Err()
 	}
-	if err := ScanTree(ctx, path, owner, 100000); err != nil {
+	entries, err := scanTreeUsage(ctx, path, owner, protectedTreeLimit)
+	if err != nil {
 		return err
+	}
+	if shouldWarnHeadroom(entries) {
+		// The value comes from the same validated walk. Paths, names and
+		// object contents are never logged; cached lookups emit no warning.
+		slog.WarnContext(ctx, "protected Git inspection nearing entry budget", "entries", entries, "limit", protectedTreeLimit)
 	}
 	inspectMu.Lock()
 	if len(inspectSeen) > 64 {

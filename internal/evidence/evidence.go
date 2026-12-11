@@ -5,17 +5,19 @@
 package evidence
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"mcpshka/internal/roadmapscan"
 )
 
 var Gates = []string{"integration", "cleanup", "engineering", "build", "packaging", "native", "docker", "device", "release", "deploy", "acceptance", "browser", "delivery"}
@@ -142,31 +144,68 @@ func Evaluate(project string, required []string, now Inputs, scope ...string) (s
 
 var gatesLine = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?\**gates\**\s*:\s*(.+)$`)
 
-// RequiredGates reads the step's machine criteria from a ROADMAP: the first
-// "Gates: a, b" line under the heading that names step, before the next
-// heading of the same or a higher level.
+// RequiredGates reads the step's first explicit criteria line from a
+// ROADMAP heading or checklist entry. IDs match exactly, fenced examples
+// are ignored, and ambiguous references cannot select acceptance evidence.
 func RequiredGates(roadmap, step string) ([]string, error) {
 	f, err := os.Open(roadmap)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	level := 0
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 256<<10), 256<<10)
-	for sc.Scan() {
-		line := sc.Text()
-		if h := len(line) - len(strings.TrimLeft(line, "#")); h > 0 && strings.HasPrefix(line[h:], " ") {
-			if level > 0 && h <= level {
-				break
+	raw, err := io.ReadAll(io.LimitReader(f, roadmapscan.MaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > roadmapscan.MaxBytes {
+		return nil, errors.New("roadmap exceeds size limit")
+	}
+	lines, inFence := roadmapscan.ContentLines(string(raw))
+	if inFence {
+		return nil, errors.New("unterminated fenced roadmap code")
+	}
+
+	step = strings.TrimSpace(step)
+	anchor, heading, indent := -1, 0, 0
+	for i, line := range lines {
+		level := roadmapscan.HeadingLevel(line)
+		padding := len(line) - len(strings.TrimLeft(line, " \t"))
+		var title string
+		switch {
+		case level > 0:
+			title = strings.Trim(strings.TrimSpace(line[level:]), "*")
+		default:
+			if check := roadmapscan.Checkbox.FindStringSubmatch(line); check != nil {
+				title = strings.Trim(strings.TrimSpace(check[4]), "*")
 			}
-			if level == 0 && strings.Contains(line, step) {
-				level = h
-			}
+		}
+		if title == "" || step == "" || (title != step && roadmapscan.VersionEntryID(title) != step) {
 			continue
 		}
-		if level == 0 {
-			continue
+		if anchor >= 0 {
+			return nil, errors.New("ambiguous roadmap step")
+		}
+		anchor, heading, indent = i, level, padding
+	}
+	if anchor < 0 {
+		return nil, errors.New("step not found in ROADMAP")
+	}
+
+	for _, line := range lines[anchor+1:] {
+		if level := roadmapscan.HeadingLevel(line); level > 0 && (heading == 0 || level <= heading) {
+			break
+		}
+		if heading == 0 {
+			if roadmapscan.Checkbox.MatchString(line) {
+				break
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			padding := len(line) - len(strings.TrimLeft(line, " \t"))
+			if padding <= indent {
+				break
+			}
 		}
 		if m := gatesLine.FindStringSubmatch(line); m != nil {
 			var out []string
@@ -179,9 +218,6 @@ func RequiredGates(roadmap, step string) ([]string, error) {
 			}
 			return out, nil
 		}
-	}
-	if level == 0 {
-		return nil, errors.New("step not found in ROADMAP")
 	}
 	return nil, nil
 }

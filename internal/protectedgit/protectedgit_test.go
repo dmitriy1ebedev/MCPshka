@@ -129,6 +129,28 @@ func TestProtectedGitMetadataDoesNotRevokeInheritedWriter(t *testing.T) {
 	}
 }
 
+func TestProtectedTreeHeadroomUsesTheExistingBoundedWalk(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "objects"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"config", "objects/one"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := uint32(os.Geteuid())
+	if n, err := scanTreeUsage(context.Background(), root, owner, 4); err != nil || n != 4 {
+		t.Fatalf("same bounded walk should count the root and three entries: got %d, %v", n, err)
+	}
+	if n, err := scanTreeUsage(context.Background(), root, owner, 3); !errors.Is(err, ErrHold) || n != 0 {
+		t.Fatalf("budget exhaustion must still HOLD without reporting complete counts: %d, %v", n, err)
+	}
+	if shouldWarnHeadroom(49999) || !shouldWarnHeadroom(50000) {
+		t.Fatal("headroom warning boundary must be 50,000 budget entries")
+	}
+}
+
 func TestInspectReusesOnlySuccess(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Chmod(root, 0700); err != nil {

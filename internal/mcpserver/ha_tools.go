@@ -20,12 +20,12 @@ type HAStateInput struct {
 }
 
 type HAServiceCallInput struct {
+	ReturnResponse bool           `json:"return_response,omitempty" jsonschema:"Request sanitized response from the allowlisted read-only Venta diagnostics service."`
 	Domain         string         `json:"domain" jsonschema:"Service domain, e.g. light, automation, script, input_boolean."`
 	Service        string         `json:"service" jsonschema:"Service name, e.g. turn_on, reload, trigger."`
 	Data           map[string]any `json:"data,omitempty" jsonschema:"Service data, e.g. {\"entity_id\":\"light.kitchen\"}."`
 	IdempotencyKey string         `json:"idempotency_key" jsonschema:"Required retry key."`
 }
-
 func registerHATools(registry *toolRegistry, store *idempotency.Store) {
 	ha := haprovider.New()
 	closed, destructive := false, false
@@ -58,12 +58,12 @@ func registerHATools(registry *toolRegistry, store *idempotency.Store) {
 		Description: "Call one Home Assistant service (turn_on/off, automation.trigger, <domain>.reload, homeassistant.reload_core_config…). Stop/restart of Home Assistant itself is refused. Check ha_state before and after.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in HAServiceCallInput) (*mcp.CallToolResult, haprovider.CallResult, error) {
-		if in.Domain == "backup" && in.Service == "create" && len(in.Data) == 0 {
+		if !in.ReturnResponse && in.Domain == "backup" && in.Service == "create" && len(in.Data) == 0 {
 			out, err := ha.CreateBackup(ctx, store, uploadOwner(ctx), in.IdempotencyKey, in)
 			return nil, out, err
 		}
 		out, err := runIdempotent(store, in.IdempotencyKey, "ha_service_call", in, func() (haprovider.CallResult, error) {
-			return ha.CallService(ctx, in.Domain, in.Service, in.Data)
+			return ha.CallServiceWithResponse(ctx, in.Domain, in.Service, in.Data, in.ReturnResponse)
 		})
 		return nil, out, err
 	})

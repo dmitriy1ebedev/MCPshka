@@ -9,7 +9,7 @@ var (
 	primaryHeading = regexp.MustCompile(`^## (P[0-9]{1,2})(?: [—-]|:) (.+)$`)
 	streamHeading  = regexp.MustCompile(`^#{2,3} (?:Приоритет |Фаза |Phase )?(MT|[A-OQ-Z][A-Z]{0,2}[0-9]{1,2}[a-z]?|P[A-Z]{1,2}[0-9]{1,2}[a-z]?)(?: [—-]|:) (.+)$`)
 	// versionHeading is a release block of «## Версии»: «### 0.19.9 — …», «### 0.20.x: …».
-	versionHeading = regexp.MustCompile(`^### (0\.[0-9]{1,3}\.(?:[0-9]{1,3}|x))(?: [—-]|:) (.+)$`)
+	versionHeading = regexp.MustCompile(`^### ([0-9]{1,3}\.[0-9]{1,3}\.(?:[0-9]{1,3}|x))(?: [—-]|:) (.+)$`)
 	// versionItemID names an item of a release block: «AUTO.», «SQLITE-LOAD.», «MCP-290,».
 	versionItemID   = regexp.MustCompile(`^([A-Z][A-Z0-9]*(?:[-.][A-Z0-9]+)*)[.,:]?(?:\s|$)`)
 	markdownHeading = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*$`)
@@ -53,7 +53,7 @@ func VersionEntryID(text string) string {
 	return ""
 }
 
-// IsVersionHeading reports a «### 0.N.M — …» release block heading.
+// IsVersionHeading reports a «### N.N.M — …» release block heading.
 func IsVersionHeading(line string) bool { return versionHeading.MatchString(line) }
 
 func EntryID(text string) string {

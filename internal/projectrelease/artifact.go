@@ -10,29 +10,34 @@ import (
 	"mcpshka/internal/pipeline"
 )
 
-var artifactRef = regexp.MustCompile(`\{artifact:([^{}]*)\}`)
+var artifactRef = regexp.MustCompile(`\{(artifact|artifact_sha256):([^{}]*)\}`)
 
-// ExpandArtifacts substitutes only recipe-authored artifact references, before captured values.
+// ExpandArtifacts substitutes only recipe-authored verified artifact paths and
+// digests, before captured values. A digest never grants execution authority.
 func ExpandArtifacts(repo, head, arg string) (string, error) {
 	var failure error
 	out := artifactRef.ReplaceAllStringFunc(arg, func(ref string) string {
-		rel := ref[len("{artifact:") : len(ref)-1]
-		var path string
+		parts := artifactRef.FindStringSubmatch(ref)
+		kind, rel := parts[1], parts[2]
+		var path, digest string
 		var err error
 		if strings.HasPrefix(rel, "out/distributed/") {
-			path, _, err = ciartifact.Resolve(repo, head, rel)
+			path, digest, err = ciartifact.Resolve(repo, head, rel)
 		} else {
-			path, _, err = pipeline.ResolveArtifactAt(repo, head, rel)
+			path, digest, err = pipeline.ResolveArtifactAt(repo, head, rel)
 		}
 		if err != nil {
 			failure = err
+		}
+		if kind == "artifact_sha256" {
+			return digest
 		}
 		return path
 	})
 	if failure != nil {
 		return "", failure
 	}
-	if strings.Contains(out, "{artifact:") {
+	if strings.Contains(out, "{artifact:") || strings.Contains(out, "{artifact_sha256:") {
 		return "", errors.New("malformed artifact reference")
 	}
 	return out, nil

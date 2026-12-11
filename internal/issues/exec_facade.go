@@ -46,6 +46,9 @@ func execKey(command string, args []string) string {
 		}
 		key, args = filepath.Base(args[i]), args[i+1:]
 	}
+	if (key == "python3" || key == "python") && len(args) >= 2 && args[0] == "-m" && args[1] == "unittest" {
+		return "" // project_test already handles the unittest module.
+	}
 	if key == "mcpshka" { // compat bridge to tools, not a missing one
 		return ""
 	}
@@ -102,8 +105,23 @@ func ExecFacadeFindings(now time.Time) []Finding {
 		}
 		out = append(out, Finding{Severity: "critical", Priority: "P2", Kind: "exec_facade", Subject: key,
 			Evidence: fmt.Sprintf("exec_start «%s» запущен %d раз за сутки", key, len(ts)),
-			Action:   "дать нативный инструмент (или расширить существующий) вместо ручного exec_start; tool_usage покажет цепочки"})
+			Action:   execFacadeAction(key)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
 	return out
+}
+
+func execFacadeAction(key string) string {
+	switch key {
+	case "python", "python3":
+		return "для тестов использовать project_test, для чтения fs_read/fs_find; для остальных цепочек подтвердить конкретный повтор через tool_usage"
+	case "git grep":
+		return "для поиска по рабочему дереву использовать fs_find; для поиска по индексу или другому SHA сначала подтвердить требование через tool_usage"
+	case "git update-ref":
+		return "для управляемого main использовать integration_ship; для других операций сначала подтвердить допустимый нативный маршрут через tool_usage"
+	case "ss dst":
+		return "через tool_usage подтвердить потребность в пассивном чтении сокетов; активная проверка network_connectivity его не заменяет"
+	default:
+		return "дать нативный инструмент (или расширить существующий) вместо ручного exec_start; tool_usage покажет цепочки"
+	}
 }

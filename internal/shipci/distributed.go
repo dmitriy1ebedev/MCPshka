@@ -8,6 +8,28 @@ import (
 	"mcpshka/internal/distributedci"
 )
 
+// DistributedPreflight only reads and audits source. It cannot dispatch a
+// provider job or write a protected ref.
+func (g Gate) DistributedPreflight(ctx context.Context) (stage, detail, next string) {
+	st, err := g.Observe(ctx, "distributed", "plan", g.Key("distributed-plan:"+slot(g.Bucket)))
+	if stage, detail, next, ok := leaseHeld(err); ok {
+		return stage, detail, next
+	}
+	if err != nil {
+		return "CI_OBSERVING", err.Error(), again
+	}
+	if Str(st, "commit") != g.Commit {
+		return "CI_HOLD", "CI export preflight commit could not be verified", again
+	}
+	if Str(st, "state") == "HOLD" && Str(st, "code") == "DISTRIBUTED_EXPORT_POLICY_REFUSED" && Str(st, "detail") != "" {
+		return "CI_EXPORT_REJECTED", Str(st, "detail"), "fix the audited source and submit the corrected commit"
+	}
+	if Str(st, "state") != "" || Str(st, "export_digest") == "" {
+		return "CI_HOLD", holdDetail(st), again
+	}
+	return "", "", ""
+}
+
 func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 	st, e := g.Observe(ctx, "distributed", "publish", g.Key("distributed:"+slot(g.Bucket)))
 	if stage, detail, next, ok := leaseHeld(e); ok {

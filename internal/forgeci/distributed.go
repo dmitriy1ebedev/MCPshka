@@ -39,7 +39,11 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 		p, e = distributedci.LoadPublicPlan(ctx, Root, commit)
 	}
 	if e != nil {
-		b, _ := json.Marshal(map[string]string{"state": "HOLD", "code": "DISTRIBUTED_PLAN_REFUSED", "detail": e.Error()})
+		code := "DISTRIBUTED_PLAN_REFUSED"
+		if mode == "plan" && errors.Is(e, opencore.ErrCIPolicyRefused) {
+			code = "DISTRIBUTED_EXPORT_POLICY_REFUSED"
+		}
+		b, _ := json.Marshal(map[string]string{"state": "HOLD", "code": code, "commit": commit, "detail": e.Error()})
 		return b, 1, nil
 	}
 	if mode == "plan" {

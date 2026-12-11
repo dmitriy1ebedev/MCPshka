@@ -2,9 +2,17 @@ package projectrelease
 
 import (
 	"context"
-	"mcpshka/internal/pipeline"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/ciartifact"
+	"mcpshka/internal/distributedci"
+	"mcpshka/internal/pipeline"
 )
 
 func TestStepExpandsOnlyRecipeArtifactReferences(t *testing.T) {
@@ -46,5 +54,53 @@ func TestExternalRecipeRequiresReadyArtifact(t *testing.T) {
 	}
 	if externalRecipe(Recipe{Steps: []Step{{Name: "install", Argv: []string{"/usr/bin/install", "build/diag", "/usr/local/bin/diag"}}}}) == nil {
 		t.Fatal("unverified local artifact allowed")
+	}
+}
+
+func TestRecipeArtifactDigestOnlyUsesVerifiedSource(t *testing.T) {
+	old := ciartifact.Base
+	ciartifact.Base = t.TempDir()
+	t.Cleanup(func() { ciartifact.Base = old })
+	root := "/root/repos/lane"
+	head := strings.Repeat("a", 40)
+	payload := []byte("synthetic ARM64")
+	digest := fmt.Sprintf("%x", sha256.Sum256(payload))
+	const rel = "out/distributed/lane-go"
+	dir := filepath.Join(ciartifact.Base, "lane", head)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "lane-go")
+	if err := os.WriteFile(dst, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(ciartifact.Manifest{
+		Root: root, Commit: head, Tree: strings.Repeat("b", 40),
+		Artifacts: []distributedci.Artifact{{Path: rel, SHA256: digest, Bytes: int64(len(payload))}},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const placeholder = "{artifact_sha256:" + rel + "}"
+	if got, err := ExpandArtifacts(root, head, "--sha256="+placeholder); err != nil || got != "--sha256="+digest {
+		t.Fatalf("digest expansion got %q, %v", got, err)
+	}
+	for _, query := range []struct{ head, placeholder string }{
+		{strings.Repeat("c", 40), placeholder},
+		{head, "{artifact_sha256:}"},
+		{head, "{artifact_sha256:" + rel},
+	} {
+		if _, err := ExpandArtifacts(root, query.head, query.placeholder); err == nil {
+			t.Fatalf("unverified input accepted: %+v", query)
+		}
+	}
+	if err := os.WriteFile(dst, []byte(strings.Repeat("x", len(payload))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExpandArtifacts(root, head, placeholder); err == nil {
+		t.Fatal("digest emitted for tampered artifact")
+	}
+	if err := externalRecipe(Recipe{Steps: []Step{{Name: "install", Argv: []string{"/usr/bin/true", placeholder}}}}); err == nil {
+		t.Fatal("a digest alone is not an artifact install path")
 	}
 }

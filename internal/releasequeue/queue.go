@@ -307,7 +307,16 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 	it.move(now, "QUEUED", "queued by "+identity.ID)
 	next, _ := json.Marshal(it)
 	if len(raw) > 0 {
-		if ok, err := db.Replace(key, raw, next); err != nil || !ok {
+		var ok bool
+		var err error
+		if old.Stage == "FAILED" && old.Code == "CI_EXPORT_REJECTED" {
+			// Preserve the old release record atomically with the replacement.
+			receiptKey := "release-queue-history/v1/" + old.Version + "/" + old.Commit + "/" + strconv.Itoa(max(1, old.Attempt))
+			ok, err = db.ReplaceWithJournal(key, raw, next, receiptKey, raw)
+		} else {
+			ok, err = db.Replace(key, raw, next)
+		}
+		if err != nil || !ok {
 			return View{}, errors.New("release changed concurrently: retry")
 		}
 	} else if ok, err := db.PutIfAbsent(key, next); err != nil || !ok {
@@ -503,6 +512,16 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			detail = "integration_ship returned no reason; inspect ship action=status version=" + it.Version
 		}
 		switch {
+		case stage == "CI_EXPORT_REJECTED":
+			// Only integration_ship's pre-admission result can retire an attempt.
+			// Never infer a safe outcome from generic HOLD or error text.
+			if it.ShipItem == "" || str(out, "item_id") != it.ShipItem || str(out, "commit") != it.Commit ||
+				it.TestPermit != "" || it.TestLaunch != "" || it.ApprovalID != "" || it.BuildPermit != "" || it.LaunchID != "" || it.ApplySession != "" {
+				it.Detail, it.UpdatedAt = "CI_HOLD: export refusal could not prove an unstarted attempt", now
+				return
+			}
+			it.move(now, "FAILED", stage+": "+detail)
+			it.Code = stage
 		case stage == "PUBLISHED":
 			if it.TestPermit == "" {
 				it.move(now, "FAILED", "main published but the sealed test permit is unknown")
