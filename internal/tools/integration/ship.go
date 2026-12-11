@@ -197,6 +197,20 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	item, _ := status["item"].(map[string]any)
 	switch {
 	case status["found"] != true:
+		if in.Path == "/root/repos/mcpshka" && (in.Evidence == "auto" || in.Evidence == "distributed") {
+			// A terminal export refusal is valid only before this intent exists.
+			// Admission or dispatch may already have happened for an existing item.
+			if status["found"] != false {
+				return again("CI_HOLD", "integration admission state could not be verified")
+			}
+			bucket := strconv.FormatInt(env.Now().Unix()/20, 10)
+			gate := shipci.Gate{Call: call, Commit: in.Commit, Key: key, Bucket: bucket}
+			stage, detail, next := gate.DistributedPreflight(ctx)
+			if stage != "" {
+				out.Stage, out.Detail, out.NextAction = stage, detail, next
+				return out, nil
+			}
+		}
 		head, err := env.Head(ctx, in.Path, in.TargetBranch)
 		if err != nil || !shipCommit.MatchString(head) {
 			return out, errors.New("target branch head unreadable: HOLD")

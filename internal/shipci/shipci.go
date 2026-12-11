@@ -71,7 +71,11 @@ func (g Gate) Observe(ctx context.Context, provider, mode, key string) (map[stri
 		}
 	}
 	// Read the full bounded forge report, including JSON escaping of log text.
-	text, err := g.Call(ctx, "job_output", map[string]any{"job_id": id, "limit": 32 << 10})
+	limit := 32 << 10
+	if provider == "distributed" && mode == "plan" {
+		limit = 64 << 10 // the read-only plan also carries the package inventory
+	}
+	text, err := g.Call(ctx, "job_output", map[string]any{"job_id": id, "limit": limit})
 	if err != nil {
 		return nil, err
 	}

@@ -396,3 +396,53 @@ func TestQueuePersistsVerifiedOAuthClientBinding(t *testing.T) {
 		t.Fatalf("old OAuth queue row fell back to an unbound identity: calls=%d err=%v", calls, err)
 	}
 }
+
+// A refusal before admission can retire the pinned attempt, but only with
+// its exact identity and no evidence that the release advanced.
+func TestExportPreflightRefusalRetiresOnlyPinnedUnstartedAttempt(t *testing.T) {
+	for _, tc := range []struct{ name, reported, permit, want string }{
+		{"exact", strings.Repeat("a", 40), "", "FAILED"},
+		{"other commit", strings.Repeat("b", 40), "", "SHIP"},
+		{"existing permit", strings.Repeat("a", 40), "p", "SHIP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := Item{Stage: "SHIP", Version: "0.27.13", Commit: strings.Repeat("a", 40), ShipItem: "ship-example", TestPermit: tc.permit}
+			w := &Watcher{Now: time.Now, Call: func(_ context.Context, tool string, _ map[string]any) (map[string]any, error) {
+				if tool == "admin_session_status" {
+					return map[string]any{"state": "active", "id": "s"}, nil
+				}
+				if tool != "integration_ship" {
+					t.Fatalf("unexpected tool %s", tool)
+				}
+				return map[string]any{"stage": "CI_EXPORT_REJECTED", "commit": tc.reported, "item_id": it.ShipItem, "detail": "audit refused before admission"}, nil
+			}}
+			w.step(context.Background(), &it)
+			if it.Stage != tc.want {
+				t.Fatalf("stage %q, want %q; detail %s", it.Stage, tc.want, it.Detail)
+			}
+		})
+	}
+}
+
+// Retrying with a corrected SHA cannot discard the old attempt's record.
+func TestExportPreflightRefusalKeepsOriginalReceipt(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := Item{Version: "0.27.13", Commit: strings.Repeat("a", 40), Branch: "broken", Attempt: 1, Stage: "FAILED", Code: "CI_EXPORT_REJECTED", Detail: "policy refusal"}
+	raw, _ := json.Marshal(old)
+	key := Prefix + old.Version + ".json"
+	if ok, err := db.PutIfAbsent(key, raw); !ok || err != nil {
+		t.Fatalf("seed old record: %t %v", ok, err)
+	}
+	in := Input{Version: old.Version, Branch: "corrected", Commit: strings.Repeat("b", 40), StoreID: strings.Repeat("c", 32)}
+	got, err := mutate(context.Background(), db, authn.Identity{ID: "owner"}, in, time.Now(), nil)
+	if err != nil || got.Stage != "QUEUED" || got.Commit != in.Commit {
+		t.Fatalf("new record: %+v %v", got, err)
+	}
+	receipt, err := db.Get("release-queue-history/v1/" + old.Version + "/" + old.Commit + "/1")
+	if err != nil || string(receipt) != string(raw) {
+		t.Fatalf("old receipt not preserved: %s %v", receipt, err)
+	}
+}

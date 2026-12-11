@@ -25,6 +25,10 @@ type CISnapshot struct {
 	verifiedTree string
 }
 
+// ErrCIPolicyRefused identifies concrete audit findings, not an inconclusive
+// I/O, invalid commit, scratch capacity or snapshot identity error.
+var ErrCIPolicyRefused = errors.New("CI export refused by policy")
+
 func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapshot, error) {
 	// The process temp dir: a sealed test sandbox has no writable /var/tmp
 	// (26.11 release test failed on a hard-coded path).
@@ -66,11 +70,11 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 		return nil, ErrBlocked
 	}
 	if err := newIdentifiers(string(diff), normalized); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrCIPolicyRefused, err)
 	}
 	s.Manifest, err = Export(ctx, repo, commit, s.Dir, rules)
 	if len(s.Manifest.Blocking) != 0 {
-		return nil, &BlockedError{Findings: s.Manifest.Blocking}
+		return nil, fmt.Errorf("%w: %w", ErrCIPolicyRefused, &BlockedError{Findings: s.Manifest.Blocking})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("HOLD: open core export audit failed: %w", err)
