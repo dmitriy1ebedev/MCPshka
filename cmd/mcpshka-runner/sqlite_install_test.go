@@ -35,7 +35,7 @@ func TestInstallSQLiteChecksArchiveBeforeReplacingBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(entry, "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '3.46.1 fixture'; else echo '[]'; fi\n"); err != nil {
+	if _, err := io.WriteString(entry, "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '3.46.1 fixture'; exit 0; fi\n[ \"$1\" = -safe ] || exit 2\nprintf 'length 8396800\\n65536\\nwal\\n[]\\n'\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := z.Close(); err != nil {

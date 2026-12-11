@@ -7,7 +7,7 @@ import (
 )
 
 func TestModulePathAllowlistsCommittedInputs(t *testing.T) {
-	for _, name := range []string{"go.mod", "go.sum", "VERSION", "cmd/main.go", "internal/core/core_test.go",
+	for _, name := range []string{"go.mod", "go.sum", "internal/versionbump/version.go", "cmd/main.go", "internal/core/core_test.go",
 		"packaging/deploy.sh", "README.md", "CHANGELOG.md", "BUGLOG.md",
 		"docs/README.md", "docs/releases/RELEASE_0.11.9.md"} {
 		if !ModulePath(name, ".gomodcache") {

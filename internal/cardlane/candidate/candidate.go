@@ -112,11 +112,7 @@ func BumpPlan(git GitRead, code string) (string, []versionbump.Edit, error) {
 		return "", nil, errors.New("invalid card code commit")
 	}
 	read := func(path string) ([]byte, error) { return git("show", code+":"+path) }
-	raw, err := read("VERSION")
-	if err != nil {
-		return "", nil, err
-	}
-	old, err := versionbump.Parse(strings.TrimSpace(string(raw)))
+	old, err := versionbump.Read(read)
 	if err != nil {
 		return "", nil, err
 	}

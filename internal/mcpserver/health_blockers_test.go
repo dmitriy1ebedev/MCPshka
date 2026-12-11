@@ -5,29 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/versionbump"
 )
 
 func TestHealthBrokerVersionIsControllerVersion(t *testing.T) {
 	if rootbroker.BrokerVersion != Version {
 		t.Fatalf("broker %s != controller %s", rootbroker.BrokerVersion, Version)
 	}
-	raw, err := os.ReadFile("../../VERSION")
-	if os.IsNotExist(err) {
-		// Older sealed module snapshots omit the root version file.
-		if _, gitErr := os.Stat("../../.git"); os.IsNotExist(gitErr) {
-			return
-		}
-	}
-	if err != nil || strings.TrimSpace(string(raw)) != Version {
-		t.Fatalf("VERSION file does not match controller version %s: %q %v", Version, raw, err)
+	if Version != versionbump.Current {
+		t.Fatalf("controller %s != compiled release %s", Version, versionbump.Current)
 	}
 }
 

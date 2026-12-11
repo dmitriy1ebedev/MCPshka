@@ -21,7 +21,7 @@ func TestRunnerProtocol(t *testing.T) {
 	bin := t.TempDir()
 	for name, script := range map[string]string{
 		"go":      "#!/bin/sh\nif [ \"$1\" = env ]; then echo go1.26.0; exit; fi\ntest \"$MCPSHKA_TEST_SQLITE3\" = \"$(command -v sqlite3)\" || exit 8\ncat fixture; exit 7\n",
-		"sqlite3": "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '3.46.1 fixture'; else echo '[]'; fi\n",
+		"sqlite3": "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '3.46.1 fixture'; else printf 'length 8396800\\n65536\\nwal\\n[]\\n'; fi\n",
 		"python3": "#!/bin/sh\nexit 0\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
@@ -228,13 +228,13 @@ func TestSQLiteProbeChecksVersionFTS5AndJSON(t *testing.T) {
 		{"missing FTS5", "3.46.1", "exit 1", ""},
 		{"missing JSON", "3.46.1", "echo fts5", ""},
 		{"empty success", "3.46.1", "exit 0", ""},
-		{"supported", "3.46.0", "echo '[]'", "3.46.0"},
+		{"supported", "3.46.0", "printf 'length 8396800\\n65536\\nwal\\n[]\\n'", "3.46.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "sqlite3")
 			script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '" + tc.version + " fixture'; exit 0; fi\n" +
-				"[ \"$5\" = ':memory:' ] || exit 2\n" +
-				"case \"$6\" in *'USING fts5'*\"SELECT json('[]')\"*) " + tc.response + ";; *) exit 3;; esac\n"
+				"[ \"$1\" = '-safe' ] || exit 2\n" +
+				"case $(cat) in *'USING fts5'*\"SELECT json('[]')\"*) " + tc.response + ";; *) exit 3;; esac\n"
 			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}

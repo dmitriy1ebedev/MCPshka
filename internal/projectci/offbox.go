@@ -10,10 +10,8 @@ import (
 	"mcpshka/internal/runnerhub"
 )
 
-// OffBoxTest is phase_gate's test evidence for head away from H96; it reads test evidence for head away from H96 (0.9.8, DIAG P34:
-// «нет sealed-теста, H96 перегружен»): the project's GitVerse CI, then a
-// runner. With none it names the one cheapest next call — CI or a live
-// runner before project_test on H96.
+// OffBoxTest checks off-host evidence for the exact commit and names the next
+// external test action when evidence is missing.
 func OffBoxTest(root, head, version string) (string, string) {
 	if detail := installedReleaseCIEvidence(root, head, version); detail != "" {
 		return "PASS", detail
@@ -25,6 +23,15 @@ func OffBoxTest(root, head, version string) (string, string) {
 	ci := "forge_ci provider=gitverse path=" + root + " commit=" + head
 	hasCI := false
 	if _, err := RepoName(root); err == nil {
+		if usesDistributedCI(root) {
+			status, detail := distributedProjectEvidence(root, head)
+			if status == "MISSING" {
+				if runnerDetail, ok := runnerhub.Default.PassedOn(root, head); ok {
+					return "PASS", runnerDetail
+				}
+			}
+			return status, detail
+		}
 		_, statErr := os.Stat(filepath.Join(root, ".gitverse", "workflows"))
 		hasCI = statErr == nil
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

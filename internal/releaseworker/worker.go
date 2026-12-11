@@ -20,6 +20,7 @@ import (
 	"mcpshka/internal/releaseapply"
 	"mcpshka/internal/transientunit"
 	"mcpshka/internal/upgrader"
+	"mcpshka/internal/versionbump"
 )
 
 // Store is the protected Git parent that holds the integrated main.
@@ -74,8 +75,8 @@ func RunWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 	if err != nil || strings.TrimSpace(string(main)) != receipt.SourceSHA {
 		return nil, errors.New("the built commit is not the protected main: integrate it first: HOLD")
 	}
-	server, err := protected("show", receipt.SourceSHA+":internal/mcpserver/server.go")
-	if err != nil || !bytes.Contains(server, []byte(`const Version = "`+version+`"`)) {
+	declared, err := versionbump.Read(func(path string) ([]byte, error) { return protected("show", receipt.SourceSHA+":"+path) })
+	if err != nil || declared.String() != version {
 		return nil, fmt.Errorf("commit %s is not version %s: HOLD", receipt.SourceSHA[:12], version)
 	}
 	artifacts := filepath.Join(executor.AuthorityRoot, "release-artifacts", build)

@@ -7,7 +7,7 @@
 - **Карточка-модуль** — исправление одной карточки MCP-NNN, встроенное между поездами как 0.X.Y (Y = 1, 2, …), быстрой дорожкой.
 
 ## M1. Версии 0.X.Y
-- Один источник правды о версии: `internal/versionbump` переписывает три места (const Version в internal/mcpserver/server.go, BrokerVersion в internal/rootbroker/health.go, файл VERSION) одним коммитом; проверка — тест, что все три совпадают (уже есть health_blockers_test).
+- Источник версии MCPshka: `Current` в `internal/versionbump/version.go`. Guard читает это объявление из точного коммита, а controller и broker используют скомпилированную версию. Отдельный `VERSION` не участвует.
 - Журнал версий в statestore: `versions/<0.X.Y>` {kind: train|card, card: MCP-NNN, base_train: 0.X.0, commit, installed_at}. `release_apply_status`, плашка /connections и MOTD (packaging/native/h96/motd) показывают «0.20.3 · поезд 0.20.0 + 3 карточки (MCP-…)».
 - Откат по Y: release_apply rollback на предыдущий 0.X.(Y-1) (уже есть откат на прошлую версию — проверить, что он берёт именно предыдущую карточку).
 

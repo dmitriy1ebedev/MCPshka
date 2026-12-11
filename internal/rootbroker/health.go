@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/unitbus"
+	"mcpshka/internal/versionbump"
 	"os"
 	"strconv"
 	"strings"
@@ -14,9 +15,8 @@ import (
 	"time"
 )
 
-// BrokerVersion identifies this running broker image, never a file on disk.
 // The controller test enforces equality with its release version literal.
-const BrokerVersion = "0.27.13"
+const BrokerVersion = versionbump.Current
 
 var brokerImageSHA = sync.OnceValue(func() string { return fileSHA("/proc/self/exe") })
 
