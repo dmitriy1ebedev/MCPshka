@@ -60,7 +60,7 @@ func Validate(cfg Scope, args []string) error {
 
 func safeDockerTemplate(v string) bool {
 	switch v {
-	case "{{json .State}}":
+	case "{{json .State}}", LifecycleInspectTemplate:
 		return true
 	case "{{json .Id}}\n{{json .Config.Image}}\n{{json .HostConfig.RestartPolicy.Name}}\n{{json .Config.Labels}}\n{{json .NetworkSettings.Networks}}\n{{json .Mounts}}":
 		return true

@@ -19,3 +19,5 @@ The scope is Docker containers and systemd services, not a Vakio-specific workar
 ## Docker observation slice
 
 `DockerInventory` copies a trusted name registry, then reads one consistent inspect snapshot for an exact registered target. It requires the full container ID and pins process generation using canonical start/finish timestamps, restart count and PID. Contradictory and transient states fail closed. Only `status` is advertised by this adapter; it does not issue Docker commands or derive mutation permissions from a legacy list. The protected broker still needs to supply a single typed inspect response from its own registry. No Docker or systemd control is wired here.
+
+The broker now admits one fixed lifecycle inspect projection under its existing exact `DockerRead` registry. It projects one Engine response (full ID, exact name, selected state fields and process generation), strips unrelated config and diagnostics, and grants no stop or restart permission. The bounded decoder feeds the read-only lifecycle observation; a fixture exercises registry, one read and redaction. This is not a published lifecycle tool or a live deployment.
