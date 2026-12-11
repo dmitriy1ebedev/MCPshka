@@ -81,26 +81,26 @@ func TestRecipeArtifactDigestOnlyUsesVerifiedSource(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	const token = "{artifact_sha256:" + rel + "}"
-	if got, err := ExpandArtifacts(root, head, "--sha256="+token); err != nil || got != "--sha256="+digest {
+	const placeholder = "{artifact_sha256:" + rel + "}"
+	if got, err := ExpandArtifacts(root, head, "--sha256="+placeholder); err != nil || got != "--sha256="+digest {
 		t.Fatalf("digest expansion got %q, %v", got, err)
 	}
-	for _, query := range []struct{ head, token string }{
-		{strings.Repeat("c", 40), token},
+	for _, query := range []struct{ head, placeholder string }{
+		{strings.Repeat("c", 40), placeholder},
 		{head, "{artifact_sha256:}"},
 		{head, "{artifact_sha256:" + rel},
 	} {
-		if _, err := ExpandArtifacts(root, query.head, query.token); err == nil {
+		if _, err := ExpandArtifacts(root, query.head, query.placeholder); err == nil {
 			t.Fatalf("unverified input accepted: %+v", query)
 		}
 	}
 	if err := os.WriteFile(dst, []byte(strings.Repeat("x", len(payload))), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExpandArtifacts(root, head, token); err == nil {
+	if _, err := ExpandArtifacts(root, head, placeholder); err == nil {
 		t.Fatal("digest emitted for tampered artifact")
 	}
-	if err := externalRecipe(Recipe{Steps: []Step{{Name: "install", Argv: []string{"/usr/bin/true", token}}}}); err == nil {
+	if err := externalRecipe(Recipe{Steps: []Step{{Name: "install", Argv: []string{"/usr/bin/true", placeholder}}}}); err == nil {
 		t.Fatal("a digest alone is not an artifact install path")
 	}
 }
