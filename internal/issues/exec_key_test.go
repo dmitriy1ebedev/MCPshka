@@ -71,6 +71,42 @@ func TestExecFacadeFindingsSkipRoutedCommandsAndSortBySubject(t *testing.T) {
 	}
 }
 
+func TestExecFacadeProvidesScopedAlternatives(t *testing.T) {
+	execKeyTestReset()
+	defer execKeyTestReset()
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < execFacadeCalls; i++ {
+		NoteExec("python3", []string{"-m", "unittest", "discover"}, now)
+		NoteExec("python3", []string{"/tmp/script.py"}, now)
+		NoteExec("git", []string{"grep", "synthetic-pattern"}, now)
+		NoteExec("git", []string{"update-ref", "refs/heads/synthetic"}, now)
+		NoteExec("ss", []string{"-tn", "dst", "192.0.2.1"}, now)
+	}
+	got := map[string]string{}
+	for _, f := range ExecFacadeFindings(now) {
+		got[f.Subject] = f.Action
+		if strings.Contains(f.Action+f.Evidence, "192.0.2.1") {
+			t.Fatal("address must not leak into facade findings")
+		}
+	}
+	for key, fragment := range map[string]string{
+		"python3":        "project_test",
+		"git grep":       "fs_find",
+		"git update-ref": "integration_ship",
+		"ss dst":         "tool_usage",
+	} {
+		if !strings.Contains(got[key], fragment) {
+			t.Errorf("%s action = %q; want %q", key, got[key], fragment)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("tracked routes and missing primitives must remain distinct: %v", got)
+	}
+	if execKey("python3", []string{"unittest"}) == "" {
+		t.Fatal("an arbitrary script named unittest is not the unittest module")
+	}
+}
+
 func TestExecFacadeWindowDropsOldCallsPerCommand(t *testing.T) {
 	execKeyTestReset()
 	defer execKeyTestReset()

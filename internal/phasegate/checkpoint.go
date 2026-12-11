@@ -104,7 +104,7 @@ func Record(git *gitops.Service, manager *jobs.Manager, in PhaseCheckpointInput,
 		status := strings.ToUpper(strings.TrimSpace(c.Status))
 		g := CheckpointGate{Status: status, Evidence: strings.TrimSpace(c.Evidence), MinDurationSeconds: c.MinDurationSeconds, Note: c.Note, RecordedAt: now}
 		if status == "PASS" {
-			if problem := gateEvidenceProblem(manager, root, g); problem != "" {
+			if problem := gateEvidenceProblem(manager, root, head, g); problem != "" {
 				return PhaseCheckpointOutput{}, failure.Rejected("PHASE_EVIDENCE_INVALID", "phase_checkpoint.validate", fmt.Sprintf("criterion %s: %s", c.Name, problem), nil)
 			}
 		}

@@ -219,11 +219,12 @@ type statusError struct {
 func (e *statusError) Error() string { return e.text }
 
 type CallResult struct {
-	BackupID  string  `json:"backup_id,omitempty"`
-	SizeBytes int64   `json:"size_bytes,omitempty"`
-	Domain    string  `json:"domain"`
-	Service   string  `json:"service"`
-	Changed   []State `json:"changed"`
+	ServiceResponse map[string]any `json:"service_response,omitempty"`
+	BackupID        string         `json:"backup_id,omitempty"`
+	SizeBytes       int64          `json:"size_bytes,omitempty"`
+	Domain          string         `json:"domain"`
+	Service         string         `json:"service"`
+	Changed         []State        `json:"changed"`
 }
 
 // CallService invokes one service; reload_* and homeassistant.* reloads are
@@ -254,6 +255,82 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 			break
 		}
 		out.Changed = append(out.Changed, compact(s, false))
+	}
+	return out, nil
+}
+
+// CallServiceWithResponse keeps the default service call unchanged unless response data was requested.
+func (c *Client) CallServiceWithResponse(ctx context.Context, domain, service string, data map[string]any, respond bool) (CallResult, error) {
+	if respond {
+		return c.CallServiceResponse(ctx, domain, service, data)
+	}
+	return c.CallService(ctx, domain, service, data)
+}
+
+// CallServiceResponse requests an explicitly allowed read-only diagnostic.
+// SupportsResponse is an HA response contract, not authority to disclose data.
+func (c *Client) CallServiceResponse(ctx context.Context, domain, service string, data map[string]any) (CallResult, error) {
+	if domain != "venta_homekit_native" || service != "log_diagnostics" || len(data) != 0 {
+		return CallResult{}, failure.Rejected("HA_RESPONSE_NOT_ALLOWED", "ha_service_call", "service response is allowed only for Venta diagnostics without service data", nil)
+	}
+	var reply struct {
+		Changed  []json.RawMessage `json:"changed_states"`
+		Response json.RawMessage   `json:"service_response"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/services/"+domain+"/"+service+"?return_response", map[string]any{}, &reply); err != nil {
+		var status *statusError
+		if errors.As(err, &status) && status.code < 500 {
+			return CallResult{}, failure.Rejected("HA_SERVICE_REFUSED", "ha_service_call", fmt.Sprintf("Home Assistant declined the diagnostic request (HTTP %d)", status.code), nil)
+		}
+		return CallResult{}, failure.NewHold(failure.FencedUnknown, "HA_EFFECT_UNVERIFIED", "ha_service_call", "Home Assistant did not provide a verified diagnostic response", nil)
+	}
+	// The diagnostics contract never changes entities. Do not copy upstream
+	// changed-state records or unreviewed content into the reply or receipt.
+	if len(reply.Changed) != 0 || len(reply.Response) == 0 || len(reply.Response) > 16<<10 {
+		return CallResult{}, failure.NewHold(failure.FencedUnknown, "HA_DIAGNOSTIC_RESPONSE_INVALID", "ha_service_call", "invalid or oversized diagnostic response", nil)
+	}
+	response, err := sanitizeVentaDiagnostic(reply.Response)
+	if err != nil {
+		return CallResult{}, failure.NewHold(failure.FencedUnknown, "HA_DIAGNOSTIC_RESPONSE_INVALID", "ha_service_call", "invalid diagnostic response schema", nil)
+	}
+	return CallResult{Domain: domain, Service: service, Changed: []State{}, ServiceResponse: response}, nil
+}
+
+var diagnosticVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,3}\.[0-9]{1,3}(?:(?:b|rc|dev)[0-9]{1,3})?$`)
+
+func sanitizeVentaDiagnostic(raw json.RawMessage) (map[string]any, error) {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil || string(values["schema"]) != "1" {
+		return nil, errors.New("unknown Venta diagnostics schema")
+	}
+	categories := map[string][]string{
+		"configuration":         {"complete", "incomplete"},
+		"localtuya":             {"loaded", "not_loaded", "not_configured", "unknown"},
+		"humidifier":            {"on", "off", "missing", "unknown", "unavailable"},
+		"source_mode":           {"auto", "manual", "sleep", "missing", "unknown", "unrecognized", "off", "unavailable"},
+		"homekit_bridge":        {"ready", "not_ready", "missing", "unknown", "unavailable"},
+		"homekit_layout_change": {"unchanged", "aid_order_only", "layout_changed", "unverified"},
+		"recommendation":        {"review_venta_configuration", "check_localtuya_configuration", "check_localtuya_load_state", "check_localtuya_connection_logs", "check_existing_homekit_bridge", "check_missing_linked_entities", "check_localtuya_mode_mapping", "none"},
+		"protocol_error":        {"not_available_from_entity_state"},
+	}
+	out := map[string]any{"schema": 1}
+	for _, key := range []string{"integration_version", "home_assistant_version", "localtuya_version"} {
+		var value string
+		if json.Unmarshal(values[key], &value) == nil && (value == "unknown" || diagnosticVersion.MatchString(value)) {
+			out[key] = value
+		}
+	}
+	for key, allowed := range categories {
+		var value string
+		if json.Unmarshal(values[key], &value) != nil {
+			continue
+		}
+		for _, candidate := range allowed {
+			if candidate == value {
+				out[key] = value
+				break
+			}
+		}
 	}
 	return out, nil
 }

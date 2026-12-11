@@ -157,7 +157,7 @@ func readCheckpoint(root, phase string) (string, []byte, CheckpointDoc, error) {
 
 // gateEvidenceProblem checks that a PASS criterion's evidence really exists:
 // a finished, successful MCPshka job of this project that ran long enough.
-func gateEvidenceProblem(manager *jobs.Manager, root string, g CheckpointGate) string {
+func gateEvidenceProblem(manager *jobs.Manager, root, head string, g CheckpointGate) string {
 	kind, id, _ := strings.Cut(g.Evidence, ":")
 	switch {
 	case g.legacy || strings.HasPrefix(strings.ToUpper(g.Status), "WAIVED"):
@@ -168,6 +168,9 @@ func gateEvidenceProblem(manager *jobs.Manager, root string, g CheckpointGate) s
 		}
 		job, err := manager.JobReceipt(id)
 		if err != nil {
+			if g.MinDurationSeconds > int64(jobs.MaxJobTimeout.Seconds()) {
+				return "EVIDENCE_UNAVAILABLE: need one authorized external run and a source-bound receipt; native project_test cannot cover the duration"
+			}
 			// MCP-296: a reaped job without a receipt is not evidence, and
 			// prose about it is not either; the way out is a fresh run.
 			return "EVIDENCE_UNAVAILABLE: evidence job " + id + " and its receipt are gone; accept again: project_test path=" + root + " on HEAD, then phase_checkpoint_record with job:<new id>"
@@ -175,11 +178,11 @@ func gateEvidenceProblem(manager *jobs.Manager, root string, g CheckpointGate) s
 		if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 {
 			return "evidence job " + id + " is " + string(job.State) + ", not a success"
 		}
+		if g.MinDurationSeconds > 0 {
+			return durationEvidenceProblem(job, root, head, g.MinDurationSeconds)
+		}
 		if !sameProject(job.Workdir, root) {
 			return "evidence job " + id + " ran in another project"
-		}
-		if ran := int64(job.FinishedAt.Sub(job.StartedAt).Seconds()); g.MinDurationSeconds > 0 && ran < g.MinDurationSeconds {
-			return fmt.Sprintf("evidence job %s ran %ds, criterion needs ≥%ds", id, ran, g.MinDurationSeconds)
 		}
 		return ""
 	case kind == "knowledge" && id != "":
@@ -331,7 +334,7 @@ func phaseCheckpointCheck(git *gitops.Service, manager *jobs.Manager, st gitops.
 		}
 		if !PassingGate(g.Status) {
 			open = append(open, k+"="+g.Status)
-		} else if problem := gateEvidenceProblem(manager, st.Root, g); problem != "" {
+		} else if problem := gateEvidenceProblem(manager, st.Root, head, g); problem != "" {
 			open = append(open, k+": "+problem)
 		}
 	}
