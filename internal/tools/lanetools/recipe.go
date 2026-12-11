@@ -26,64 +26,8 @@ type Input struct {
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
 
-var snapshotID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}// Package lanetools exposes Lane's CLI through fixed root-broker recipes.
-package lanetools
-
-import (
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"regexp"
-	"strings"
-)
-
-type Input struct {
-	Action         string            `json:"action" jsonschema:"status, engines status, router status|wifi|clients|history|capabilities|plan|apply|snapshot|rollback, device list, diag complaint, diag export, engines update, dns apply|commit, service mode."`
-	Name           string            `json:"name,omitempty" jsonschema:"Engine or service name, never CLI arguments."`
-	Mode           string            `json:"mode,omitempty" jsonschema:"service mode: auto, antidpi or vpn."`
-	Tx             string            `json:"tx,omitempty" jsonschema:"dns commit: transaction returned by dns apply."`
-	Since          string            `json:"since,omitempty" jsonschema:"diag export window: 30m, 24h, 7d is 168h; 0 = whole bounded tails. Default 24h."`
-	Form           string            `json:"form,omitempty"`
-	Changes        map[string]string `json:"changes,omitempty"`
-	Confirm        string            `json:"confirm,omitempty" jsonschema:"Router apply: before_sha256 from plan. Router rollback: backup_sha256 from snapshot."`
-	SnapshotID     string            `json:"snapshot_id,omitempty" jsonschema:"Single snapshot ID, such as before-wifi. No paths or extensions."`
-	Device         string            `json:"device,omitempty" jsonschema:"Exact device name, IP or MAC for the read-only router complaint."`
-	SessionID      string            `json:"admin_session_id,omitempty" jsonschema:"Active Face ID session required for mutations."`
-	IdempotencyKey string            `json:"idempotency_key" jsonschema:"Required retry key for lane calls; reconcile uncertain replies before retrying."`
-}
-
-var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
-
-)
-var complaintDevice = regexp.MustCompile(`^[\pL\pN][\pL\pN_.: -]*// Package lanetools exposes Lane's CLI through fixed root-broker recipes.
-package lanetools
-
-import (
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"regexp"
-	"strings"
-)
-
-type Input struct {
-	Action         string            `json:"action" jsonschema:"status, engines status, router status|wifi|clients|history|capabilities|plan|apply|snapshot|rollback, device list, diag complaint, diag export, engines update, dns apply|commit, service mode."`
-	Name           string            `json:"name,omitempty" jsonschema:"Engine or service name, never CLI arguments."`
-	Mode           string            `json:"mode,omitempty" jsonschema:"service mode: auto, antidpi or vpn."`
-	Tx             string            `json:"tx,omitempty" jsonschema:"dns commit: transaction returned by dns apply."`
-	Since          string            `json:"since,omitempty" jsonschema:"diag export window: 30m, 24h, 7d is 168h; 0 = whole bounded tails. Default 24h."`
-	Form           string            `json:"form,omitempty"`
-	Changes        map[string]string `json:"changes,omitempty"`
-	Confirm        string            `json:"confirm,omitempty" jsonschema:"Router apply: before_sha256 from plan. Router rollback: backup_sha256 from snapshot."`
-	SnapshotID     string            `json:"snapshot_id,omitempty" jsonschema:"Single snapshot ID, such as before-wifi. No paths or extensions."`
-	Device         string            `json:"device,omitempty" jsonschema:"Exact device name, IP or MAC for the read-only router complaint."`
-	SessionID      string            `json:"admin_session_id,omitempty" jsonschema:"Active Face ID session required for mutations."`
-	IdempotencyKey string            `json:"idempotency_key" jsonschema:"Required retry key for lane calls; reconcile uncertain replies before retrying."`
-}
-
-var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
-
-)
+var snapshotID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+var complaintDevice = regexp.MustCompile(`^[\pL\pN][\pL\pN_.: -]*$`)
 
 var window = regexp.MustCompile(`^(0|[0-9]{1,4}[smh])$`)
 
