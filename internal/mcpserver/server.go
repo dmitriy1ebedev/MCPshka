@@ -52,9 +52,10 @@ import (
 	"mcpshka/internal/tools/toolgroup"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/verify"
+	"mcpshka/internal/versionbump"
 )
 
-const Version = "0.27.14"
+const Version = versionbump.Current
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
