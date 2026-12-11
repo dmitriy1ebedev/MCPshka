@@ -31,9 +31,20 @@ func (t toolchain) sqliteVersion(ctx context.Context, p string) string {
 	if err != nil || len(fields) == 0 || !sqlitecli.Supported(fields[0]) {
 		return ""
 	}
-	out, err := t.probe(ctx, 5*time.Second, p, "-batch", "-bail", "-init", "/dev/null", ":memory:",
-		"CREATE VIRTUAL TABLE probe USING fts5(body); SELECT json('[]');")
-	if err != nil || strings.TrimSpace(string(out)) != "[]" {
+	// Probe the same safe, on-disk CLI mode that the state-store tests need.
+	// An in-memory FTS probe alone can register an unusable runner.
+	dir, err := os.MkdirTemp("", "mcpshka-sqlite-probe-")
+	if err != nil {
+		return ""
+	}
+	defer os.RemoveAll(dir)
+	sql := "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; " +
+		"CREATE VIRTUAL TABLE probe USING fts5(body); SELECT json('[]');\n"
+	out, err := t.probeInput(ctx, 5*time.Second, strings.NewReader(sql), p,
+		"-safe", "-batch", "-bail", "-init", "/dev/null", "-noheader",
+		"-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=65536;",
+		filepath.Join(dir, "probe.db"))
+	if err != nil || strings.Join(strings.Fields(string(out)), " ") != "length 8396800 65536 wal []" {
 		return ""
 	}
 	return fields[0]

@@ -10,9 +10,9 @@ func TestSQLiteCapabilityRequiresSafeDiskIO(t *testing.T) {
 	for _, tt := range []struct {
 		name, disk, want string
 	}{
-		{"safe-wal", "printf 'length 8396800\\n16384\\nwal\\n[]\\n'", "3.46.1"},
+		{"safe-wal", "printf 'length 8396800\\n65536\\nwal\\n[]\\n'", "3.46.1"},
 		{"in-memory-only", "exit 4", ""},
-		{"not-wal", "printf 'length 8396800\\n16384\\ndelete\\n[]\\n'", ""},
+		{"not-wal", "printf 'length 8396800\\n65536\\ndelete\\n[]\\n'", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "sqlite3")

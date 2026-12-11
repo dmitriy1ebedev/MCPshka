@@ -89,10 +89,15 @@ func (t *toolchain) prepare(ctx context.Context) {
 }
 
 func (t toolchain) probe(ctx context.Context, timeout time.Duration, program string, args ...string) ([]byte, error) {
+	return t.probeInput(ctx, timeout, nil, program, args...)
+}
+
+func (t toolchain) probeInput(ctx context.Context, timeout time.Duration, input io.Reader, program string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = t.env()
+	cmd.Stdin = input
 	cmd.WaitDelay = 2 * time.Second
 	var out tail
 	cmd.Stdout = &out
