@@ -63,6 +63,9 @@ func dispatch(ctx context.Context, raw string, authorized bool) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
+	if in.Action == "diag complaint" {
+		return nil, errors.New("LANE_COMPLAINT_READER_ONLY")
+	}
 	if mutation && !authorized {
 		return nil, errors.New("LANE_FACE_ID_REQUIRED")
 	}
