@@ -21,6 +21,7 @@ import (
 	"mcpshka/internal/offbox"
 	"mcpshka/internal/opencore"
 	"mcpshka/internal/repopath"
+	"mcpshka/internal/versionbump"
 )
 
 const cardIntake = "card-ship/v1/"
@@ -97,8 +98,8 @@ func (w *Watcher) EnqueueCard(ctx context.Context, owner authn.Identity, in Card
 	}
 	it.Version = version
 	it.PreviousVersion = w.Installed(ctx)
-	declared, err := git("show", in.Commit+":VERSION")
-	if err != nil || strings.TrimSpace(string(declared)) != it.PreviousVersion {
+	declared, err := versionbump.Read(func(path string) ([]byte, error) { return git("show", in.Commit+":"+path) })
+	if err != nil || declared.String() != it.PreviousVersion {
 		return View{}, errors.New("code version must match the installed rollback checkpoint")
 	}
 	it.move(w.Now().UTC(), "CARD_TEST", "selecting affected packages and archlint")

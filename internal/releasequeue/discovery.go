@@ -10,6 +10,7 @@ import (
 
 	"mcpshka/internal/notify"
 	"mcpshka/internal/salvage"
+	"mcpshka/internal/versionbump"
 )
 
 var readReleaseGit = salvage.Git
@@ -47,8 +48,11 @@ func (w *Watcher) discover(ctx context.Context) {
 		if _, err := w.DB.GetContext(ctx, key); err == nil || !w.DiscoveryIdle(path) {
 			continue
 		}
-		declared, err := readReleaseGit(ctx, path, "show", head+":VERSION")
-		if err != nil || strings.TrimSpace(declared) != candidate {
+		declared, err := versionbump.Read(func(file string) ([]byte, error) {
+			raw, err := readReleaseGit(ctx, path, "show", head+":"+file)
+			return []byte(raw), err
+		})
+		if err != nil || declared.String() != candidate {
 			continue
 		}
 		dirty, err := readReleaseGit(ctx, path, "status", "--porcelain", "--untracked-files=normal")

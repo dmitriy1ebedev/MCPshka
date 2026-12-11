@@ -40,15 +40,15 @@ const policy = `{"repository":"o/r","exclude":["docs/history","docs/ISSUE_*.md"]
 
 func TestExportIsTreeAsIsAndBlocksOwnerIdentifiers(t *testing.T) {
 	files := map[string]string{
-		ConfigPath:                 policy,
-		"main.go":                  "package main // bind 192.0.2.10; peer host.example.ts.net\n",
-		"docs/history/x.md":        "секрет владельца",
-		"docs/ISSUE_REGISTRY_1.md": "карточки",
-		"README.md":                "# MCP\n\nExisting version text\n",
-		"README.ru.md":             "# MCP\r\n\r\nОписание\r\n",
-		"VERSION":                  "1.2.3\n",
-		"docs/README.md":           "MAC 02:00:00:00:00:46",
-		"fake_test.go":             "var k = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\"\n",
+		ConfigPath:                        policy,
+		"main.go":                         "package main // bind 192.0.2.10; peer host.example.ts.net\n",
+		"docs/history/x.md":               "секрет владельца",
+		"docs/ISSUE_REGISTRY_1.md":        "карточки",
+		"README.md":                       "# MCP\n\nExisting version text\n",
+		"README.ru.md":                    "# MCP\r\n\r\nОписание\r\n",
+		"internal/versionbump/version.go": "package versionbump\nconst Current = \"0.20.1\"\n",
+		"docs/README.md":                  "MAC 02:00:00:00:00:46",
+		"fake_test.go":                    "var k = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\"\n",
 	}
 	rules := []Rule{{From: "192.168.9.73", To: "192.0.2.10"}, {From: "tail9.ts.net", To: "example.ts.net"}}
 	repo, commit := gitRepo(t, files)
@@ -60,7 +60,7 @@ func TestExportIsTreeAsIsAndBlocksOwnerIdentifiers(t *testing.T) {
 	if m.Files != 6 || m.Excluded != 3 || m.Replaced != 0 {
 		t.Fatalf("manifest %+v", m)
 	}
-	for _, name := range []string{"main.go", "README.md", "README.ru.md", "VERSION", "docs/README.md", "fake_test.go"} {
+	for _, name := range []string{"main.go", "README.md", "README.ru.md", "internal/versionbump/version.go", "docs/README.md", "fake_test.go"} {
 		got, err := os.ReadFile(filepath.Join(dest, name))
 		if err != nil || string(got) != files[name] {
 			t.Fatalf("export did not preserve %s: %v", name, err)

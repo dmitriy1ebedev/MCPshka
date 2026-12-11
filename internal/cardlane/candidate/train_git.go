@@ -43,11 +43,7 @@ func TrainCommit(ctx context.Context, repo, branch, tip, version string, deltas 
 		}
 		if version != "" {
 			read := func(path string) ([]byte, error) { return git("show", tip+":"+path) }
-			raw, err := read("VERSION")
-			if err != nil {
-				return "", err
-			}
-			from, err := versionbump.Parse(strings.TrimSpace(string(raw)))
+			from, err := versionbump.Read(read)
 			if err != nil {
 				return "", err
 			}

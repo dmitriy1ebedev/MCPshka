@@ -32,9 +32,8 @@ func TestCommitBumpPreservesCodeAndCheckout(t *testing.T) {
 		}
 	}
 	run("init", "-b", "main")
-	write("VERSION", "0.20.0\n")
-	write("internal/mcpserver/server.go", "package server\nconst Version = \"0.20.0\"\n")
-	write("internal/rootbroker/health.go", "package broker\nconst BrokerVersion = \"0.20.0\"\n")
+	write("internal/versionbump/version.go", "package versionbump\n\nconst Current = \"0.20.0\"\n")
+	write("internal/mcpserver/server.go", "package server\n\nconst Version = versionbump.Current\n")
 	run("add", ".")
 	run("commit", "-m", "train")
 	base := run("rev-parse", "HEAD")
@@ -73,7 +72,7 @@ func TestCommitBumpPreservesCodeAndCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := run("show", train+":VERSION"); got != "0.21.0" {
+	if got := run("show", train+":internal/versionbump/version.go"); !strings.Contains(got, `const Current = "0.21.0"`) {
 		t.Fatalf("minor version = %q", got)
 	}
 	if got := run("ls-tree", "-r", "--name-only", train, "--", "docs"); got != "docs/other.md" {

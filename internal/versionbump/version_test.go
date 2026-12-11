@@ -2,7 +2,6 @@ package versionbump
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -27,35 +26,57 @@ func TestVersions(t *testing.T) {
 	}
 }
 
-func TestPlanChangesAllPinsTogether(t *testing.T) {
-	root := t.TempDir()
-	pins := map[string]string{
-		"VERSION":                       "0.20.0\n",
-		"internal/mcpserver/server.go":  "package mcpserver\nconst Version = \"0.20.0\"\n",
-		"internal/rootbroker/health.go": "package rootbroker\nconst BrokerVersion = \"0.20.0\"\n",
-	}
-	for path, body := range pins {
-		target := filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(target, []byte(body), 0600); err != nil {
-			t.Fatal(err)
+func TestFirstPostBootstrapBumpAlsoSwitchesTheController(t *testing.T) {
+	from, to := Version{27, 14}, Version{27, 15}
+	read := func(path string) ([]byte, error) {
+		switch path {
+		case SourcePath:
+			return []byte("package versionbump\n\nconst Current = \"0.27.14\"\n"), nil
+		case bootstrapControllerPath:
+			return []byte("package mcpserver\n\nimport (\n\t\"context\"\n)\n\nconst Version = \"0.27.14\"\n"), nil
+		default:
+			return nil, os.ErrNotExist
 		}
 	}
-	edits, err := Plan(root, Version{20, 0}, Version{20, 1})
-	if err != nil || len(edits) != 3 {
-		t.Fatalf("edits=%v err=%v", edits, err)
+	edits, err := PlanFrom(read, from, to)
+	if err != nil || len(edits) != 2 || !strings.Contains(string(edits[1].After), "const Version = versionbump.Current") || !strings.Contains(string(edits[1].After), "\"mcpshka/internal/versionbump\"") {
+		t.Fatalf("compatibility transition: %v %v", edits, err)
 	}
-	for _, e := range edits {
-		if string(e.Before) != pins[e.Path] || string(e.After) != strings.Replace(pins[e.Path], "0.20.0", "0.20.1", 1) {
-			t.Fatalf("bad edit %v", e)
+}
+
+func TestReadRejectsMalformedCanonicalSource(t *testing.T) {
+	for _, value := range []string{
+		"var Current = \"0.27.14\"",
+		"const Current = \"0.027.14\"",
+		"const Current = \"0.27.14\"\nconst Current = \"0.27.15\"",
+		"`const Current = \"0.27.14\"`",
+	} {
+		read := func(string) ([]byte, error) { return []byte("package versionbump\n" + value + "\n"), nil }
+		if got, err := Read(read); err == nil {
+			t.Fatalf("accepted %q as %v", value, got)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("0.19.9\n"), 0600); err != nil {
-		t.Fatal(err)
+}
+
+func TestPlanNewReleaseNeedsOnlyOnePin(t *testing.T) {
+	read := func(path string) ([]byte, error) {
+		switch path {
+		case "internal/versionbump/version.go":
+			return []byte("package versionbump\n\nconst Current = \"0.20.0\"\n"), nil
+		case "internal/mcpserver/server.go":
+			return []byte("package mcpserver\n\nconst Version = versionbump.Current\n"), nil
+		default:
+			return nil, os.ErrNotExist
+		}
 	}
-	if edits, err := Plan(root, Version{20, 0}, Version{20, 1}); err == nil || edits != nil {
-		t.Fatalf("divergent pins accepted: %v %v", edits, err)
+	edits, err := PlanFrom(read, Version{20, 0}, Version{20, 1})
+	if err != nil || len(edits) != 1 || edits[0].Path != "internal/versionbump/version.go" || !strings.Contains(string(edits[0].After), "0.20.1") {
+		t.Fatalf("single-pin bump: %v %v", edits, err)
+	}
+}
+
+func TestNoRootVersionFile(t *testing.T) {
+	if _, err := os.Stat("../../VERSION"); !os.IsNotExist(err) {
+		t.Fatalf("MCPshka must not use a root VERSION file: %v", err)
 	}
 }

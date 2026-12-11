@@ -67,7 +67,7 @@ func ValidAffectedPackages(v string) bool {
 func needsFull(p string) bool {
 	switch p {
 	case "go.mod", "go.sum", "Makefile", "VERSION", ".gitlab-ci.yml", "gitflic-ci.yaml",
-		"internal/mcpserver/server.go", "internal/rootbroker/health.go":
+		"internal/versionbump/version.go", "internal/mcpserver/server.go", "internal/rootbroker/health.go":
 		return true
 	}
 	for _, prefix := range []string{"packaging/", ".github/", ".gitverse/", ".sourcecraft/", ".mcpshka/", "docs/releases/", "cmd/ci-shard/", "internal/distributedci/"} {

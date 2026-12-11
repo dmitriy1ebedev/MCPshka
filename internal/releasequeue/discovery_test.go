@@ -27,10 +27,10 @@ func TestReleaseQueueDiscoversOnlyCleanIdleNewerWorktree(t *testing.T) {
 		case "worktree":
 			return "worktree " + path + "\x00HEAD " + head + "\x00branch refs/heads/" + branch + "\x00\x00", nil
 		case "show":
-			return "0.17.10\n", nil
+			return "package versionbump\n\nconst Current = \"0.17.10\"\n", nil
 		case "status":
 			if !clean {
-				return " M VERSION\n", nil
+				return " M internal/versionbump/version.go\n", nil
 			}
 			return "", nil
 		case "rev-parse":

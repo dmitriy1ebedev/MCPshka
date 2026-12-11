@@ -40,7 +40,7 @@ func ModuleDoc(name string) bool {
 // ModulePath is the complete allowlist for sealed module source inputs.
 func ModulePath(name, depsDir string) bool {
 	return SafeModulePath(name, depsDir) &&
-		(ModuleDoc(name) || name == "go.mod" || name == "go.sum" || name == "VERSION" ||
+		(ModuleDoc(name) || name == "go.mod" || name == "go.sum" ||
 			strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") ||
 			strings.HasPrefix(name, "packaging/"))
 }

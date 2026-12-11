@@ -259,11 +259,11 @@ func (t *Train) prepare(ctx context.Context, now time.Time, r *train.Run, items 
 			return fmt.Errorf("card %s is absent from the pinned main history: %w", c.ID, err)
 		}
 	}
-	pinned, err := trainGit(ctx, "show", r.Tip+":VERSION")
+	pinned, err := versionbump.Read(func(path string) ([]byte, error) { return trainGit(ctx, "show", r.Tip+":"+path) })
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(pinned)) != installed {
+	if pinned.String() != installed {
 		return errors.New("main version differs from the installed rollback checkpoint")
 	}
 	r.Commit, err = candidate.TrainCommit(ctx, releasequeue.Repo, r.Branch, r.Tip, r.Version, nil)
