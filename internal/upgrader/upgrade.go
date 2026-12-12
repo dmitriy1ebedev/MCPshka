@@ -139,6 +139,11 @@ func (u Upgrader) Run(checkOnly bool) (Result, error) {
 	if !u.S.allActive(Services) {
 		return nil, errors.New("critical service not running")
 	}
+	// An active service can still have a failed startup probe. Do not stop
+	// writers unless the version we would restore is demonstrably ready.
+	if err := u.S.Health(pl.CurrentVersion); err != nil {
+		return nil, Hold("current release readiness is not confirmed; restore it before applying a new release")
+	}
 	if err := u.S.requireIndependentTunnel(u.P); err != nil {
 		return nil, err
 	}

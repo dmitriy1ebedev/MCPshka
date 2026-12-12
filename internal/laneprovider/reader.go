@@ -27,6 +27,7 @@ var ReadOperations = map[string]bool{
 	"lane.router.wifi": true,
 	"lane.router.clients": true,
 	"lane.router.history": true,
+	"lane.router.capabilities": true,
 }
 
 // ErrReaderUnavailable means the reader socket is absent (Lane before 2.0);

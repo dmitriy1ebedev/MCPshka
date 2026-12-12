@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"mcpshka/internal/brokerwire"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/statestore"
@@ -193,8 +195,17 @@ func TestLegacyLeaseWorkerSystemdE2E(t *testing.T) {
 	if err := saveAdminSession(taskRoot, session, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RunLegacyLeaseWorker([]string{"status-legacy-lease", session.ID, session.Owner, legacyLeaseRepository}); err == nil {
-		t.Fatal("worker accepted revoked session")
+	// A refused request can succeed at the transport layer: the worker
+	// returns a structured no-effect refusal in its response envelope.
+	raw, err = RunLegacyLeaseWorker([]string{"status-legacy-lease", session.ID, session.Owner, legacyLeaseRepository})
+	if err != nil {
+		t.Fatalf("worker did not return a structured refusal: %v", err)
+	}
+	payload, err := brokerwire.DecodeRecoveryResponse(raw)
+	refusal := failure.Details(err)
+	if len(payload) != 0 || refusal == nil || refusal.Code != "ADMIN_SESSION_REQUIRED" ||
+		!refusal.NoEffect || refusal.AuthWindow == nil || refusal.AuthWindow.State != "revoked" {
+		t.Fatalf("expected revoked grant refused without lease data; error = %v", err)
 	}
 	t.Log("real PID1 status/preview/transfer passed with service-owned SQLite, sealed Git, live-FD hold, stale-token rejection, journal replay without re-rotation and revoked-grant check")
 }

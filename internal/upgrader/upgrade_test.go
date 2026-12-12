@@ -162,8 +162,15 @@ func TestCheckThenApplySucceeds(t *testing.T) {
 }
 
 func TestUnhealthyReleaseRollsBack(t *testing.T) {
-	u, f, _ := setup(t)
-	f.unhealthy = true
+	u, _, pl := setup(t)
+	candidateStarted := false
+	u.S.Health = func(version string) error {
+		candidateStarted = candidateStarted || version == pl.Version
+		if candidateStarted {
+			return errors.New("down")
+		}
+		return nil
+	}
 	_, err := u.Run(false)
 	if err == nil || !strings.Contains(err.Error(), "rollback") {
 		t.Fatalf("err = %v", err)
@@ -281,5 +288,38 @@ func TestRollbackReadsLegacyPlanAndAudit(t *testing.T) {
 	if err != nil || result["state"] != "ROLLED_BACK" || content(t, u.P.Gate) != "old gate" ||
 		content(t, u.P.Guarded) != "old guarded" || u.VerifyCompleted(pl.OperationID) == nil {
 		t.Fatalf("historical rollback: %v %v", result, err)
+	}
+}
+
+func TestUnhealthyBaselineBlocksBeforeWriterStop(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		checkOnly bool
+	}{{"check", true}, {"apply", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, f, pl := setup(t)
+			f.coupled = true
+			u.S.Health = func(version string) error {
+				if version == pl.CurrentVersion {
+					return errors.New("tunnel not ready")
+				}
+				return nil
+			}
+			_, err := u.Run(tc.checkOnly)
+			if err == nil || !strings.Contains(err.Error(), "current release readiness") {
+				t.Errorf("expected baseline HOLD, got %v", err)
+			}
+			for _, call := range f.calls {
+				if strings.Contains(call, " stop ") || strings.Contains(call, "daemon-reload") {
+					t.Errorf("host mutated before readiness: %s", call)
+				}
+			}
+			if content(t, u.P.Controller) != "old controller" || content(t, u.P.Broker) != "old broker" {
+				t.Error("writer images changed on an unready baseline")
+			}
+			if _, err := os.Stat(u.P.Audit()); !os.IsNotExist(err) {
+				t.Errorf("attempt should not allocate an apply audit: %v", err)
+			}
+		})
 	}
 }

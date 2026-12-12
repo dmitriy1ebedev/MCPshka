@@ -100,8 +100,10 @@ func (r *Runner) Start(key, task, model string, maxSteps int) (Summary, error) {
 		return Summary{}, err
 	}
 	r.save(rec)
+	// Snapshot the initial result before transferring the record to the worker.
+	initial := rec.Summary()
 	r.launch(rec)
-	return rec.Summary(), nil
+	return initial, nil
 }
 
 func (r *Runner) launch(rec *Record) {

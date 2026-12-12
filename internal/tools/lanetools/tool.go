@@ -21,13 +21,17 @@ func Register(add func(tooldef.Def), store *idempotency.Store) {
 		out, err := brokerclient.Run(ctx, "lane", `{"action":"status"}`)
 		return nil, json.RawMessage(out), err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "lane", Description: "Lane orchestration: status, engines status, router status/wifi/clients/history/plan, device list, diag export (since) without Face ID; router status/wifi/clients/history, device list and diag export use Lane's native read-only socket, the broker is fallback only for absent socket. Mutations require Face ID: router apply with plan before_sha256, engines update, dns apply/commit, service mode. Fixed broker recipes; raw Lane JSON with Lane's secret masking. BE900_SESSION_BUSY means wait for the current router session.", OutputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, json.RawMessage, error) {
+	add(tooldef.New(&mcp.Tool{Name: "lane", Description: "Lane orchestration: status, engines status, router status/wifi/clients/history/capabilities/plan, device list, diag export and diag complaint (device) without Face ID. Complaint uses bounded router readings, never a packet capture. Mutations require Face ID: router snapshot/rollback (snapshot_id; rollback confirms backup_sha256), router apply (before_sha256), engines update, dns apply/commit, service mode. BE900_SESSION_BUSY means wait for the current router session.", OutputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, json.RawMessage, error) {
 		ctx = tooldef.InvocationContext(ctx, req)
 		ctx, cancel := context.WithTimeout(ctx, 17*time.Minute)
 		defer cancel()
 		_, _, mutation, err := recipe(in)
 		if err != nil {
 			return nil, nil, err
+		}
+		if in.Action == "diag complaint" {
+			out, err := readComplaint(ctx, in.Device, readLane)
+			return nil, out, err
 		}
 		wire := in
 		wire.SessionID, wire.IdempotencyKey = "", ""
@@ -39,11 +43,8 @@ func Register(add func(tooldef.Def), store *idempotency.Store) {
 			return nil, nil, errors.New("LANE_RECIPE_TOO_LARGE: broker accepts up to 4096 bytes")
 		}
 		if !mutation {
-			if out, err := nativeRead(ctx, in); !errors.Is(err, errNoNative) && !errors.Is(err, laneprovider.ErrReaderUnavailable) {
-				return nil, out, err
-			}
-			out, err := brokerclient.Run(ctx, "lane", string(raw))
-			return nil, json.RawMessage(out), err
+			out, err := readLane(ctx, in)
+			return nil, out, err
 		}
 		identity, ok := authn.IdentityFromContext(ctx)
 		if !ok || identity.ID == "" || identity.ID == "local-stdio" || in.SessionID == "" || in.IdempotencyKey == "" {
@@ -54,6 +55,9 @@ func Register(add func(tooldef.Def), store *idempotency.Store) {
 		payload := struct{ Session, Owner, SHA256 string }{in.SessionID, owner, hex.EncodeToString(digest[:])}
 		out, err := idempotency.Run(store, in.IdempotencyKey, "lane", payload, func() (json.RawMessage, error) {
 			out, err := brokerclient.Run(ctx, "admin-session", "lane", in.SessionID, owner, string(raw))
+			if err == nil && (in.Action == "router snapshot" || in.Action == "router rollback") {
+				return snapshotReceipt(in, []byte(out))
+			}
 			return json.RawMessage(out), err
 		})
 		return nil, out, err
@@ -65,8 +69,22 @@ var errNoNative = errors.New("no native Lane read for this action")
 var reader = laneprovider.NewReader()
 var routerReader = laneprovider.NewRouterReader()
 
+func readLane(ctx context.Context, in Input) (json.RawMessage, error) {
+	out, err := nativeRead(ctx, in)
+	if !errors.Is(err, errNoNative) && !errors.Is(err, laneprovider.ErrReaderUnavailable) {
+		return out, err
+	}
+	wire := in
+	wire.SessionID, wire.IdempotencyKey = "", ""
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		return nil, err
+	}
+	legacy, err := brokerclient.Run(ctx, "lane", string(raw))
+	return json.RawMessage(legacy), err
+}
+
 // nativeReadOperation never admits router plans, snapshots or writes.
-// These four BE900 commands are read-only and share Lane's native reader gate.
 func nativeReadOperation(action string) (string, bool) {
 	switch action {
 	case "device list":
@@ -81,6 +99,8 @@ func nativeReadOperation(action string) (string, bool) {
 		return "lane.router.clients", true
 	case "router history":
 		return "lane.router.history", true
+	case "router capabilities":
+		return "lane.router.capabilities", true
 	default:
 		return "", false
 	}

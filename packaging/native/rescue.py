@@ -15,10 +15,16 @@ def unit(name):
  code,raw=run(['/usr/bin/systemctl','is-active',name],3)
  return raw.decode().strip() if code in (0,3) else 'unknown'
 
-def probe(url):
+def http_sample(url):
  try:
-  with urllib.request.urlopen(url,timeout=2) as response:return response.status==200 and len(response.read(2049))<=2048
- except Exception:return False
+  with urllib.request.urlopen(url,timeout=2) as response:
+   body=response.read(2049)
+   return response.status==200,body if len(body)<=2048 else None
+ except Exception:return False,None
+
+def probe(url):
+ ok,body=http_sample(url)
+ return ok and body is not None
 
 def active_jobs():
  with state.connect(ROOT/'state.db') as db:
@@ -47,7 +53,9 @@ def oob_paths(now=None):
 
 def snapshot():
  main=unit(MAIN);tunnel=unit(TUNNEL);paths=oob_paths()
- return {'main':main,'tunnel':tunnel,'health':main=='active' and probe('http://127.0.0.1:8765/healthz'),'ready':tunnel=='active' and probe('http://127.0.0.1:8768/readyz'),'verified_independent_oob':len(paths),'oob_paths':paths,'oob_state':'verified by inbound calls within 24 h' if paths else 'no OOB path used within 24 h'}
+ tunnel_http_ok,tunnel_body=http_sample('http://127.0.0.1:8768/readyz') if tunnel=='active' else (False,None)
+ ready=tunnel_http_ok and tunnel_body is not None and tunnel_body.strip()==b'ready'
+ return {'main':main,'tunnel':tunnel,'health':main=='active' and probe('http://127.0.0.1:8765/healthz'),'ready':ready,'tunnel_http_ok':tunnel_http_ok,'verified_independent_oob':len(paths),'oob_paths':paths,'oob_state':'verified by inbound calls within 24 h' if paths else 'no OOB path used within 24 h'}
 
 def require_active():
  marker=state.safe_path(ROOT/'state.mode')
@@ -163,6 +171,9 @@ def watch():
  # owns main on-failure restart; this independent watcher restores its tunnel.
  if not current['health']:return dict(current,state='hold_main_reconcile')
  if current['ready']:return dict(current,state='ready')
+ # A responding but degraded tunnel can still be the sole control path.
+ # Do not let the periodic watcher restart it in a loop.
+ if current['tunnel_http_ok']:return dict(current,state='hold_tunnel_reconcile')
  try:
   with lock('/run/mcpshka-rescue.lock'):return recover('reconnect')
  except BlockingIOError:return dict(current,state='guarded_operation_in_progress')

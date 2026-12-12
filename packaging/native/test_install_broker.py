@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
+import importlib.util
+from unittest import mock
 
 
 class InstallerInputTests(unittest.TestCase):
@@ -88,6 +90,50 @@ class InstallerInputTests(unittest.TestCase):
                 self.assertEqual(config["docker_terminal"], [])
             finally:
                 sys.argv = previous
+
+
+
+class RescueReadinessTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("rescue_fixture", Path(__file__).with_name("rescue.py"))
+        self.rescue = importlib.util.module_from_spec(spec)
+        # Loading the fixture must not open the production state store.
+        with mock.patch.object(importlib.util, "spec_from_file_location"), mock.patch.object(sys, "dont_write_bytecode"):
+            spec.loader.exec_module(self.rescue)
+
+    def responses(self, tunnel_body, status=200):
+        def urlopen(url, timeout):
+            response = mock.MagicMock()
+            response.__enter__.return_value = response
+            response.status = status if url.endswith("/readyz") else 200
+            response.read.side_effect = lambda limit: (tunnel_body if url.endswith("/readyz") else b'{}')[:limit]
+            return response
+        return mock.patch.object(self.rescue.urllib.request, "urlopen", side_effect=urlopen)
+
+    def test_snapshot_rejects_placeholder_and_partial_readiness(self):
+        with mock.patch.object(self.rescue, "unit", return_value="active"), mock.patch.object(self.rescue, "oob_paths", return_value=[]):
+            for body, status, expected in ((b"ready\n", 200, True), (b"ready (mcp startup probe timed out)", 200, False),
+                                           (b"read", 200, False), (b"ready", 503, False), (b"ready" + b" " * 2044, 200, False)):
+                with self.subTest(body=body[:40], status=status), self.responses(body, status):
+                    result = self.rescue.snapshot()
+                    self.assertTrue(result["health"])
+                    self.assertEqual(result["ready"], expected)
+
+    def test_watcher_does_not_loop_on_degraded_http_200(self):
+        with mock.patch.object(self.rescue, "unit", return_value="active"), mock.patch.object(self.rescue, "oob_paths", return_value=[]), \
+                mock.patch.object(self.rescue, "recover") as recover, self.responses(b"ready (mcp startup probe timed out)"):
+            self.assertEqual(self.rescue.watch()["state"], "hold_tunnel_reconcile")
+            recover.assert_not_called()
+
+    def test_explicit_reconnect_restarts_only_tunnel_then_verifies(self):
+        with mock.patch.object(self.rescue, "unit", return_value="active"), mock.patch.object(self.rescue, "oob_paths", return_value=[]), \
+                mock.patch.object(self.rescue, "run", return_value=(0, b"")) as run:
+            with self.responses(b"ready (mcp startup probe timed out)"):
+                before = self.rescue.snapshot()
+            with self.responses(b"ready"):
+                result = self.rescue.reconnect(before)
+            self.assertEqual(result["state"], "verified")
+            run.assert_called_once_with(["/usr/bin/systemctl", "restart", self.rescue.TUNNEL], 20)
 
 
 if __name__ == "__main__":
