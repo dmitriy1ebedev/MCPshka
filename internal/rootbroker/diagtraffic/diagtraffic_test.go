@@ -104,9 +104,13 @@ func TestKernelFileLimitStopsCollector(t *testing.T) {
 	}
 	defer f.Close()
 	const limit = 4096
-	code, err := collect(t.Context(), []string{"/usr/bin/yes"}, nil, f, limit, 2*time.Second)
-	if err != nil || code == 0 {
-		t.Fatalf("unbounded collector: code=%d %v", code, err)
+	// Use a single bounded write one byte over the cap. A generous test
+	// deadline permits a loaded CI runner to reap the signalled child; the
+	// production collector deadlines stay unchanged.
+	argv := []string{"/usr/bin/prlimit", "--core=0:0", "--", "/usr/bin/printf", "%s", strings.Repeat("x", limit+1)}
+	code, err := collect(t.Context(), argv, nil, f, limit, 10*time.Second)
+	if err != nil || code != -int(syscall.SIGXFSZ) {
+		t.Fatalf("expected file-limit signal: code=%d err=%v", code, err)
 	}
 	info, err := f.Stat()
 	if err != nil || info.Size() != limit {
