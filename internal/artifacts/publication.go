@@ -57,6 +57,7 @@ type PublicationRequest struct {
 	Principal, Audience, Key string
 	TTL                      time.Duration
 	Files                    []PublicationInput
+	ZIPName                  string
 }
 type PublishedFile struct {
 	Name         string `json:"name"`
@@ -156,6 +157,9 @@ func validPublicationIdentity(value string) bool {
 func (s *PublicationStore) validate(in PublicationRequest) (string, string, int64, error) {
 	if !validPublicationIdentity(in.Principal) || !validPublicationIdentity(in.Audience) || !validPublicationIdentity(in.Key) || in.TTL < time.Minute || in.TTL > maxPublicationTTL || len(in.Files) < 1 || len(in.Files) > maxPublicationFiles {
 		return "", "", 0, errors.New("invalid publication scope, time, or file count")
+	}
+	if in.ZIPName != "" && (!pubName(in.ZIPName) || !strings.EqualFold(filepath.Ext(in.ZIPName), ".zip")) {
+		return "", "", 0, errors.New("invalid ZIP name")
 	}
 	var total int64
 	names := make(map[string]bool, len(in.Files))
@@ -261,23 +265,13 @@ func (r publicationReader) Read(b []byte) (int, error) {
 	return r.r.Read(b)
 }
 func (s *PublicationStore) stageFile(ctx context.Context, dest string, in PublicationInput) error {
-	f, err := in.Open()
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	out, err := s.root.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(publicationReader{ctx, f}, in.Size+1))
-	if err != nil {
+	if err = copyPublicationInput(ctx, out, in); err != nil {
 		return err
-	}
-	if n != in.Size || hex.EncodeToString(hash.Sum(nil)) != in.SHA256 {
-		return ErrPublicationIntegrity
 	}
 	if err = out.Chmod(0400); err != nil {
 		return err
@@ -326,11 +320,19 @@ func (s *PublicationStore) Publish(ctx context.Context, in PublicationRequest) (
 	}
 	defer s.root.RemoveAll(stage)
 	files := make([]PublishedFile, 0, len(in.Files))
-	for i, f := range in.Files {
-		if err = s.stageFile(ctx, stage+"/data-"+strconv.Itoa(i), f); err != nil {
-			return Publication{}, err
+	if in.ZIPName != "" {
+		file, e := s.stageZIP(ctx, stage+"/data-0", id, in, s.limits.MaxBytes-used)
+		if e != nil {
+			return Publication{}, e
 		}
-		files = append(files, PublishedFile{Name: f.Name, Size: f.Size, SHA256: f.SHA256, MIME: publicationMIME(f.Name), DownloadPath: publicationDownloadPrefix + id + "/" + strconv.Itoa(i)})
+		files = append(files, file)
+	} else {
+		for i, f := range in.Files {
+			if err = s.stageFile(ctx, stage+"/data-"+strconv.Itoa(i), f); err != nil {
+				return Publication{}, err
+			}
+			files = append(files, PublishedFile{Name: f.Name, Size: f.Size, SHA256: f.SHA256, MIME: publicationMIME(f.Name), DownloadPath: publicationDownloadPrefix + id + "/" + strconv.Itoa(i)})
+		}
 	}
 	now := s.now().UTC()
 	r := publicationRecord{Publication: Publication{ID: id, ExpiresAt: now.Add(in.TTL), Files: files}, Principal: in.Principal, Audience: in.Audience, Fingerprint: fp, CreatedAt: now}
