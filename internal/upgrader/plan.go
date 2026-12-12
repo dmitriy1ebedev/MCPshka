@@ -18,7 +18,7 @@ import (
 
 // Paths are the fixed host locations; tests point them at a temp tree.
 type Paths struct {
-	Bin, Root, Lock                         string
+	Bin, Root, Lock, ReleaseReports         string
 	Controller, Broker                      string
 	Gate, Guarded                           string
 	BrokerResources, TunnelDropIn, HeavyDir string
@@ -29,6 +29,7 @@ var Host = Paths{
 	Bin:             "/root/repos/mcpshka/bin",
 	Root:            "/var/lib/mcpshka-executor",
 	Lock:            "/run/mcpshka-self-deploy.lock",
+	ReleaseReports:  "/var/lib/mcpshka-release-apply",
 	Controller:      "/usr/local/bin/mcpshka",
 	Broker:          "/usr/local/libexec/mcpshka-broker",
 	Gate:            "/usr/local/libexec/mcpshka-self-deploy",
