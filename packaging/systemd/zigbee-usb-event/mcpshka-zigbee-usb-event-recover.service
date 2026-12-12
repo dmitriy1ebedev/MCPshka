@@ -20,3 +20,6 @@ PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=docker.service

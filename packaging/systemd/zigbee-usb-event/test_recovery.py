@@ -81,4 +81,23 @@ class LedgerTests(unittest.TestCase):
             hold.symlink_to("missing")
             self.assertTrue(recovery.marker_present(hold))
 
+class WiringTests(unittest.TestCase):
+    def test_hotplug_before_docker_has_a_boot_fallback(self):
+        import configparser
+        unit = configparser.ConfigParser(strict=False)
+        unit.read(Path(__file__).with_name("mcpshka-zigbee-usb-event-recover.service"))
+        self.assertEqual(unit.get("Install", "WantedBy", fallback=""), "docker.service")
+        self.assertEqual(unit.get("Unit", "After"), "docker.service")
+        self.assertEqual(unit.get("Unit", "Requisite"), "docker.service")
+        self.assertFalse(unit.has_option("Unit", "Wants"))
+        self.assertEqual(unit.get("Service", "Type"), "oneshot")
+        self.assertFalse(unit.has_option("Service", "Restart"))
+
+    def test_udev_remains_only_an_exact_device_trigger(self):
+        rule = Path(__file__).with_name("99-mcpshka-zigbee-usb-event.rules.in").read_text()
+        self.assertIn('ACTION=="add"', rule)
+        self.assertIn('ENV{ID_SERIAL_SHORT}=="@SONOFF_SERIAL@"', rule)
+        self.assertIn('ENV{SYSTEMD_WANTS}+="mcpshka-zigbee-usb-event-recover.service"', rule)
+        self.assertNotIn("RUN+=", rule)
+
 if __name__=="__main__": unittest.main()
