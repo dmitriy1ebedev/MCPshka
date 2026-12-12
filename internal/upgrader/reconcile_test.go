@@ -75,6 +75,22 @@ func TestReconcileRollbackSeparateReceiptAndNoReplay(t *testing.T) {
 	if err != nil || ev["state"] != "ROLLBACK_FAILED" {
 		t.Fatalf("original audit changed: %v %v", ev, err)
 	}
+	names, err := filepath.Glob(filepath.Join(u.P.Audit(), pl.OperationID, "*.json"))
+	if err != nil || len(names) == 0 {
+		t.Fatalf("missing original audit: %v", err)
+	}
+	failure, err := Read(names[len(names)-1], u.Owner, 65536)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := saved.WorkerUnit
+	restored, receiptSHA := u.P.VerifiedRecovery(u.Owner, pl.Version, pl.OperationID, unit, failure)
+	if restored != pl.CurrentVersion || receiptSHA != SHA(b) {
+		t.Fatalf("verified recovery = %q, %q", restored, receiptSHA)
+	}
+	if restored, _ := u.P.VerifiedRecovery(u.Owner, pl.Version, pl.OperationID, unit, []byte("another audit")); restored != "" {
+		t.Fatal("accepted receipt against a different audit")
+	}
 	before := len(f.calls)
 	replayed, err := u.ReconcileRollback()
 	if err != nil || replayed["receipt_sha256"] != SHA(b) {

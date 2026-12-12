@@ -87,3 +87,27 @@ func TestRootAuditHoldNeverAppliesOrVerifies(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryReceiptTerminatesFailedQueueEntryWithoutApplying(t *testing.T) {
+	for _, tc := range []struct {
+		restored string
+		want     string
+	}{
+		{"0.13.4", "FAILED"},
+		{"0.13.3", "APPLY"},
+	} {
+		it := Item{Version: "0.13.5", PreviousVersion: "0.13.4", Stage: "APPLY"}
+		w := Watcher{Now: time.Now, Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+			if name != "release_apply_status" {
+				t.Fatalf("unexpected call after recovery: %s", name)
+			}
+			return map[string]any{
+				"state": "RECOVERED", "restored_version": tc.restored, "recovery_receipt_sha256": strings.Repeat("a", 64),
+			}, nil
+		}}
+		w.step(context.Background(), &it)
+		if it.Stage != tc.want {
+			t.Fatalf("recovered to %s: stage %s, want %s (%s)", tc.restored, it.Stage, tc.want, it.Detail)
+		}
+	}
+}
