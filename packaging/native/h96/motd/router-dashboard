@@ -1,0 +1,206 @@
+#!/bin/bash
+# 32-router-dashboard — компактная сводка H96 при входе.
+# Норма — одной строкой на блок; подробности только у проблем.
+# Настройка: /etc/default/router-motd (секции, пороги, игнор). Вручную: `motd [секция…]`.
+# Старая версия: /root/motd-backup/32-router-dashboard.20261021
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+# ---- настройки по умолчанию (переопределяются в /etc/default/router-motd) ----
+MOTD_NAME="$(hostname -s)"    # подпись первой строки
+MOTD_SECTIONS="host alerts mcpshka net services"
+MOTD_DOCKER_IGNORE=""          # контейнеры, которым можно не работать (одноразовые)
+MOTD_TEMP_WARN=65              # °C CPU
+MOTD_DISK_WARN=85              # % занятости /
+MOTD_MEM_WARN=15               # % доступной RAM, ниже — тревога
+MOTD_SWAP_WARN=60              # % занятого swap
+MOTD_LOAD_WARN=8               # load average за 5 мин
+MOTD_SERVICES=""  # контейнеры проверяются автоматически по docker ps; сюда — только сервисы вне Docker (порт)
+[[ -f /etc/default/router-motd ]] && . /etc/default/router-motd
+(( $# )) && MOTD_SECTIONS="$*"
+
+D=$'\e[0;90m'; G=$'\e[0;92m'; R=$'\e[0;91m'; Y=$'\e[0;93m'; C=$'\e[0;96m'; B=$'\e[1m'; N=$'\e[0m'
+OK="${G}✓${N}"; BAD="${R}✗${N}"; SEP="${D} · ${N}"; L=$'\e[0;36m'
+# lvl ЗНАЧЕНИЕ ЖЁЛТЫЙ КРАСНЫЙ ТЕКСТ — цвет по порогу (дроби допустимы)
+lvl() { awk -v v="$1" -v y="$2" -v r="$3" 'BEGIN{exit !(v>=r)}' && { printf '%b%s%b' "$R" "$4" "$N"; return; }
+        awk -v v="$1" -v y="$2" 'BEGIN{exit !(v>=y)}' && { printf '%b%s%b' "$Y" "$4" "$N"; return; }
+        printf '%s' "$4"; }
+ALERTS=()
+alert() { ALERTS+=("$1"); }
+# printf считает ширину в байтах — кириллицу добиваем пробелами по символам.
+label() { local pad=$(( 8 - ${#1} )); (( pad < 0 )) && pad=0; printf ' %b%s%b%*s %b│%b ' "$L" "$1" "$N" "$pad" "" "$D" "$N"; }
+
+# ---- сбор (всё локально, доли секунды) ----
+read -r l1 l5 _ < /proc/loadavg
+mem_tot=$(awk '/^MemTotal/{print $2}' /proc/meminfo); mem_av=$(awk '/^MemAvailable/{print $2}' /proc/meminfo)
+sw_tot=$(awk '/^SwapTotal/{print $2}' /proc/meminfo); sw_free=$(awk '/^SwapFree/{print $2}' /proc/meminfo)
+mem_av_pct=$(( mem_av*100/mem_tot )); sw_used=$(( sw_tot-sw_free )); sw_pct=$(( sw_tot ? sw_used*100/sw_tot : 0 ))
+disk_pct=$(df --output=pcent / | tail -1 | tr -dc 0-9); disk_free=$(df -h --output=avail / | tail -1 | tr -d ' ')
+cpu_t=$(( $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0) / 1000 ))
+gib() { awk -v k="$1" 'BEGIN{printf "%.1f", k/1048576}'; }
+
+# CPU и диск видны (и красятся) в строке хоста — отдельной тревогой не дублируем.
+if (( mem_av_pct < MOTD_MEM_WARN || (sw_pct >= 95 && mem_av_pct < 25) )); then
+  # Classify common Python/Node services by their command line; print only
+  # application labels and RSS, never raw arguments (which may contain secrets).
+  top=$(ps -eo rss=,comm=,args= --sort=-rss | head -3 | awk '{
+    name=$2
+    if (name=="python3" || name=="python" || name=="MainThread" || name=="node") {
+      if ($0 ~ /homeassistant|home-assistant/) name="HomeAssistant"
+      else if ($0 ~ /matter-server/) name="MatterServer"
+      else if ($0 ~ /diag-collector|diagd/) name="DIAG"
+      else if ($0 ~ /laned|lane-native|lane-hostbridge/) name="Lane"
+      else if ($0 ~ /gigachat.proxy/) name="GigaChatProxy"
+      else if ($0 ~ /rootledger|uvicorn.*app.main/) name="RootLedger"
+      else if ($0 ~ /code-server/) name="CodeServer"
+      else name="unknown-app"
+    }
+    if (name=="mcpserver.test" || name=="rootbroker.test") name="MCPshkaTests"
+    if (name=="mcpshka") name="MCPshka"
+    printf "%s %.0fM, ", name, $1/1024
+  }' | sed 's/, $//')
+  alert "память: доступно ${mem_av_pct}%, swap ${sw_pct}% — больше всех: ${top}"
+fi
+awk -v a="$l5" -v w="$MOTD_LOAD_WARN" 'BEGIN{exit !(a>=w)}' && \
+  alert "нагрузка ${l5} — $(ps -eo pcpu=,comm= --sort=-pcpu | head -2 | awk '{printf "%s %s%%, ", $2, $1}' | sed 's/, $//')"
+# Упавшие юниты: id укорачиваем, повторы (-attemptN, хвосты id) сводим в «имя ×N».
+failed=$(systemctl list-units --failed --no-legend --plain 2>/dev/null | awk '{u=$1; sub(/\.service$/,"",u); sub(/-attempt[0-9]+$/,"",u); if (match(u,/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+/)) u=substr(u,1,RSTART+7)"…"; if(!(u in c))o[++n]=u; c[u]++}
+  END{for(i=1;i<=n;i++){u=o[i]; printf "%s%s%s", (i>1?", ":""), u, (c[u]>1?" ×"c[u]:"")}}')
+[[ -n "$failed" ]] && alert "упали: ${failed}"
+[[ -f /var/run/reboot-required ]] && alert "нужна перезагрузка (обновления)"
+
+# ---- секции ----
+s_host() {
+  local up; up=$(uptime -p | sed 's/^up //;s/ weeks\?/н/;s/ days\?/д/;s/ hours\?/ч/;s/ minutes\?/м/g;s/,//g')
+  label "$MOTD_NAME"
+  printf '%b%s%b%b%s%b%s%b%s%b%s%b%s\n' "$D" "$up" "$N" "$SEP" \
+    "$(lvl "$l5" 4 "$MOTD_LOAD_WARN" "load $l5")" "$SEP" \
+    "$(lvl $(( 100-mem_av_pct )) 75 $(( 100-MOTD_MEM_WARN )) "RAM $(gib $(( mem_tot-mem_av )))/$(gib $mem_tot)G")" "$SEP" \
+    "$(lvl "$sw_pct" 40 "$MOTD_SWAP_WARN" "swap $(gib $sw_used)G")" "$SEP" \
+    "$(lvl "$disk_pct" 75 "$MOTD_DISK_WARN" "диск ${disk_pct}%")" "$SEP" \
+    "$(lvl "$cpu_t" 55 "$MOTD_TEMP_WARN" "${cpu_t}°C")"
+}
+
+s_alerts() {
+  local a; for a in "${ALERTS[@]}"; do printf ' %b⚠%b %bfix%b    %b│%b %b%s%b\n' "$Y" "$N" "$D" "$N" "$D" "$N" "$Y" "$a" "$N"; done
+}
+
+s_mcpshka() {
+  local hz ver summary train st jobs fid=""
+  hz=$(curl -s -m 1 http://127.0.0.1:8765/healthz 2>/dev/null || curl -s -m 3 http://127.0.0.1:8765/healthz 2>/dev/null)  # under load 1 s is not «down»
+  ver=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$hz"); st=$OK
+  summary=$(sed -n 's/.*"version_summary":"\([^"]*\)".*/\1/p' <<<"$hz")
+  train=$(sed -n 's/.*"train_summary":"\([^"]*\)".*/\1/p' <<<"$hz")
+  [[ -n "$summary" ]] && ver=$summary
+  [[ -z "$ver" ]] && { ver="не отвечает"; st=$BAD; }
+  jobs=$(systemctl list-units --no-legend --plain --state=active 'mcpshka-executor-*' 2>/dev/null | grep -c .)
+  local f=/var/lib/mcpshka-executor/admin-session-current.json
+  if [[ -r $f ]] && command -v jq >/dev/null; then
+    local state at; state=$(jq -r .state "$f"); at=$(jq -r .authorized_at "$f" | cut -d. -f1)
+    if [[ $state == active ]]; then
+      local exp=$(( $(date -d "${at}Z" +%s) + 86400 )) now=$(date +%s)
+      (( exp > now )) && fid="${SEP}Face ID до $(date -d @$exp '+%d.%m %H:%M')" || fid="${SEP}${Y}Face ID истёк${N}"
+    fi
+  fi
+  local brief mem mis; brief=$(MCPSHKA_STATE_DIR=/var/lib/mcpshka/jobs timeout 2 mcpshka memory-brief 2>/dev/null)
+  mem=$(sed -n 's/.*напомнить: \([0-9]*\) — \(.*\)/\1: \2/p' <<<"$brief" | awk '{s=$0; if(length(s)>48){s=substr(s,1,48); sub(/[ ,.;:]+[^ ]*$/,"",s); s=s"…"} print s}')
+  [[ -n $mem ]] && fid+="${SEP}${Y}напомнить ${mem}${N}"
+  mis=$(sed -n 's/^Миссии ждут чат: \([0-9]*\).*/\1/p' <<<"$brief")   # R4: брошенные миссии
+  [[ -n $mis ]] && fid+="${SEP}${Y}миссии ждут чат: ${mis}${N}"
+  [[ -n "$train" ]] && fid+="${SEP}${train}"
+  label "MCPshka"; printf '%b %b%s%b%b%s%b\n' "$st" "$B" "$ver" "$N" "$SEP" "$( (( jobs )) && echo "${C}тест идёт (${jobs})${N}" || echo "песочница свободна")" "$fid"
+}
+
+s_net() {
+  local wan gw lan pub ts tsl="" vd
+  wan=$(ip route show default | awk '/^default/{print $5; exit}')
+  lan=$(ip -4 -o addr show dev "$wan" 2>/dev/null | awk '{sub("/.*","",$4); print $4; exit}')
+  local cache=/run/router-motd.pubip
+  if [[ -f $cache ]] && (( $(date +%s) - $(stat -c %Y $cache) < 3600 )); then pub=$(<$cache)
+  else   # домашний адрес: ip.mail.ru в ru_nets (идёт напрямую); ipify на Cloudflare уходил в выход VPN
+    pub=$(timeout 3 curl -s https://ip.mail.ru | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1)
+    [[ -n $pub ]] && printf '%s' "$pub" > $cache; fi
+  if command -v tailscale >/dev/null; then
+    ts=$(timeout 2 tailscale status --json 2>/dev/null | jq -r '"\(.BackendState) \(.TailscaleIPs[0] // "")"' 2>/dev/null)
+    [[ $ts == Running* ]] && tsl="${SEP}Tailscale $OK" || tsl="${SEP}Tailscale $BAD ${ts%% *}"
+  fi
+  vd=$(ipset list vpn_domains 2>/dev/null | grep -c '^[0-9]')
+  label "Сеть"; printf '%s %b→%b %s%b%bVPN %s доменов\n' "$lan" "$D" "$N" "${pub:-${Y}внешний IP ?${N}}" "$tsl" "$SEP" "$vd"
+}
+
+s_lane() {
+  # Lane: версия, путь, режим DNS (одна политика или старые файлы), живые выходы.
+  local ver dns cfg total dead alive st path
+  ver=$(cat /opt/lane/current/VERSION 2>/dev/null || echo "?")
+  if systemctl is-active -q lane-native.target && ip link show lanetun0 >/dev/null 2>&1; then path="$OK"; else path="$BAD путь"; alert "Lane: путь не поднят"; fi
+  # DNS дома — lane-dns (Lane 1.8.1, 16.11); dnsmasq/dnscrypt замаскированы.
+  if systemctl is-active -q lane-dns; then dns="DNS: lane-dns"
+  else dns="${R}DNS: lane-dns лежит${N}"; alert "Lane: lane-dns не active"; fi
+  # Упавшие юниты Lane (lane-lists, lane-postcheck…) — поимённо.
+  local lf; lf=$(systemctl list-units --plain --no-legend --state=failed 'lane-*' 2>/dev/null | awk '{sub(/\.service$/,"",$1);print $1}' | paste -sd, -)
+  [[ -n $lf ]] && { dns+=" ${R}· упали: $lf${N}"; alert "Lane: упали $lf"; }
+  [[ -f /var/lib/lane/dns/pending.json ]] && dns+=" ${Y}(ждёт commit)${N}"
+  cfg=$(systemctl show lane-hostbridge-xray -p ExecStart --value 2>/dev/null | grep -o '/var/lib/lane/hostbridge/candidate-[0-9a-f]*\.json' | head -1)
+  total=$(jq '[.outbounds[]|select(.tag|startswith("pool-"))]|length' "$cfg" 2>/dev/null || echo 0)
+  # The observatory journal supplies failure HISTORY, never proof that an exit
+  # is currently up/down. Never label "total - errors" as the live exit count.
+  # A failed journal read is UNKNOWN, not a clean 0/total.
+  local ping_warnings=0 recent faulty names
+  if (( total == 0 )); then
+    st="${Y}выходы ? (конфиг недоступен)${N}"
+    alert "Lane: нет данных о выходах"
+  elif recent=$(timeout 3 journalctl -q -u lane-hostbridge-xray --since -10min -o cat --no-pager -n 1200 2>/dev/null); then
+    # Name the exits: «1/10» alone sent the owner hunting through journals.
+    faulty=$(printf '%s\n' "$recent" \
+      | grep -o 'with pool-[A-Za-z0-9_.-]*' \
+      | sort | uniq -c | awk '$1>=6{print $3}' \
+      | grep -xFf <(jq -r '.outbounds[].tag' "$cfg" 2>/dev/null))
+    ping_warnings=$(printf '%s' "$faulty" | grep -c .)
+    [[ $ping_warnings =~ ^[0-9]+$ ]] || ping_warnings=0
+    names=$(printf '%s\n' "$faulty" | sed 's/^pool-//;s/^soshelper-//' | head -4 | paste -sd, -)
+    (( ping_warnings > 4 )) && names+=",…"
+    # Dead provider exits are skipped by the balancer: a warning only when
+    # they are half the pool or more (07.12: 14/54 dead kept MOTD yellow).
+    if (( ping_warnings * 2 >= total )); then
+      st="${Y}пинг-сбои ${ping_warnings}/${total} (10м): ${names}${N}"
+      alert "Lane: повторные ошибки пинга на ${ping_warnings}/${total} выходах за 10м: ${names} (не доказанный отказ)"
+    elif (( ping_warnings > 0 )); then
+      st="пинг-сбои ${ping_warnings}/${total} (10м)"
+    else
+      st="пинг-сбои 0/${total} (10м)"
+    fi
+  else
+    st="${Y}пинг: нет данных${N}"
+    alert "Lane: журнал наблюдателя недоступен"
+  fi
+  label "Lane"; printf '%b %b%s%b%b%s%b%s\n' "$path" "$B" "$ver" "$N" "$SEP" "$dns" "$SEP" "$st"
+}
+
+s_services() {
+  # Одна строка: число живых и только упавшие поимённо.
+  local bad=() n=0 ss_l e d ign dps
+  ss_l=$(ss -ltn 2>/dev/null)
+  for d in lane-dns; do n=$((n+1)); systemctl is-active -q $d || bad+=("$d"); done
+  for e in $MOTD_SERVICES; do n=$((n+1)); grep -q ":${e##*:} " <<<"$ss_l" || bad+=("${e%%:*}"); done
+  if systemctl is-active -q docker; then
+    # unhealthy считается поломкой: процесс жив, но сервис не работает (z2m 21.10)
+    dps=$(docker ps -a --format '{{.State}}|{{.Names}}|{{.Status}}' 2>/dev/null)
+    for ign in $MOTD_DOCKER_IGNORE; do dps=$(grep -v "|${ign}|" <<<"$dps"); done
+    while IFS='|' read -r st nm stat; do [[ -n $nm ]] || continue; n=$((n+1))
+      # restart=no + чистый выход (0/143) — спит намеренно (torrserver по запросу), как в host_triage
+      if [[ $st != running ]]; then
+        [[ $stat == "Exited (0)"* || $stat == "Exited (143)"* ]] && [[ $(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$nm" 2>/dev/null) == no ]] || bad+=("$nm")
+      elif [[ $stat == *unhealthy* ]]; then bad+=("$nm (unhealthy)"); fi
+    done <<<"$dps"
+  else bad+=("docker"); fi
+  label "Сервисы"
+  (( ${#bad[@]} )) && bad[-1]+="${D} → fix${N}"
+  if (( ${#bad[@]} == 0 )); then printf '%b %s/%s\n' "$OK" "$n" "$n"
+  else printf '%b %s/%s'"$SEP"'%b%s%b\n' "$BAD" "$(( n-${#bad[@]} ))" "$n" "$R" "$(IFS=,; echo "${bad[*]}" | sed 's/,/, /g')" "$N"; fi
+}
+
+echo
+for s in $MOTD_SECTIONS; do declare -F "s_$s" >/dev/null && "s_$s"; done
+echo
+exit 0
