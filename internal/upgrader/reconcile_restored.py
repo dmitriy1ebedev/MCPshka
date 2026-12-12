@@ -194,7 +194,7 @@ def reconcile():
                    "controller_sha256": p["current_controller_sha256"],
                    "broker_sha256": p["current_broker_sha256"], "worker_unit": unit}
         raw = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()
-        outdir = ROOT + "/rollback-recovery"
+        outdir = REPORTS + "/rollback-recovery"
         try:
             os.mkdir(outdir, 0o700)
         except FileExistsError:

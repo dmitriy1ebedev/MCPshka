@@ -121,7 +121,7 @@ func (u Upgrader) ReconcileRollback() (Result, error) {
 	receipt := recoveryReceipt{RecoverySchema, pl.OperationID, pl.Version, pl.CurrentVersion,
 		u.PlanSHA, SHA(failure), pl.CurrentController, pl.CurrentBroker, worker.Unit}
 	raw, _ := json.Marshal(receipt)
-	receipts := filepath.Join(u.P.Root, "rollback-recovery")
+	receipts := filepath.Join(u.P.ReleaseReports, "rollback-recovery")
 	if err := os.Mkdir(receipts, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}

@@ -52,7 +52,7 @@ f['reconcile']()
 			if (err == nil) != tc.wantSuccess {
 				t.Fatalf("helper err=%v output=%s", err, out)
 			}
-			receipt := filepath.Join(u.P.Root, "rollback-recovery", pl.OperationID+".json")
+			receipt := filepath.Join(u.P.ReleaseReports, "rollback-recovery", pl.OperationID+".json")
 			if _, err := os.Stat(receipt); (err == nil) != tc.wantSuccess {
 				t.Fatalf("receipt despite failure or absent on success: %v", err)
 			}

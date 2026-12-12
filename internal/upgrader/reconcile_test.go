@@ -61,7 +61,7 @@ func TestReconcileRollbackSeparateReceiptAndNoReplay(t *testing.T) {
 	if got["version"] != pl.CurrentVersion {
 		t.Fatal(got)
 	}
-	receipt := filepath.Join(u.P.Root, "rollback-recovery", pl.OperationID+".json")
+	receipt := filepath.Join(u.P.ReleaseReports, "rollback-recovery", pl.OperationID+".json")
 	b, err := Read(receipt, u.Owner, 4096)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestReconcileRollbackRefusesIncompleteProof(t *testing.T) {
 			if got, err := u.ReconcileRollback(); err == nil {
 				t.Fatalf("accepted incomplete recovery: %v", got)
 			}
-			if _, err := os.Stat(filepath.Join(u.P.Root, "rollback-recovery", pl.OperationID+".json")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(u.P.ReleaseReports, "rollback-recovery", pl.OperationID+".json")); !os.IsNotExist(err) {
 				t.Fatalf("receipt created despite failure: %v", err)
 			}
 		})
