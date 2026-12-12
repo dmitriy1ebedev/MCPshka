@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -77,12 +78,14 @@ func (d *OwnerDelivery) Publish(ctx context.Context, in PublishSelection) (Owner
 		Artifacts          []string
 	}{in.Repository, in.Commit, in.Artifacts})
 	var p Publication
+	var principal string
 	called := false
 	err := d.authorize(ctx, in, func(g PublicationGrant) error {
 		if called || len(g.Files) != len(in.Artifacts) {
 			return errors.New("publication grant does not match the batch")
 		}
 		called = true
+		principal = g.Principal
 		var err error
 		p, err = d.store.Publish(ctx, PublicationRequest{Principal: g.Principal, Audience: g.TailnetAudience, Key: in.Key, TTL: time.Duration(in.TTLSeconds) * time.Second, Files: g.Files, ZIPName: in.ZIPName, ScopePin: pubHash(refs)})
 		return err
@@ -93,7 +96,7 @@ func (d *OwnerDelivery) Publish(ctx context.Context, in PublishSelection) (Owner
 	if !called || p.ID == "" {
 		return OwnerDeliveryResult{}, errors.New("publication authorization did not produce a staged receipt")
 	}
-	return d.probe(ctx, p, true), nil
+	return d.probe(ctx, principal, p, true), nil
 }
 
 // Status reports the durable receipt and optionally repeats the read-only
@@ -119,10 +122,10 @@ func (d *OwnerDelivery) Status(ctx context.Context, principal, id, key string, v
 	if err != nil {
 		return OwnerDeliveryResult{}, err
 	}
-	return d.probe(ctx, p, verify), nil
+	return d.probe(ctx, principal, p, verify), nil
 }
 
-func (d *OwnerDelivery) probe(ctx context.Context, p Publication, verify bool) OwnerDeliveryResult {
+func (d *OwnerDelivery) probe(ctx context.Context, principal string, p Publication, verify bool) OwnerDeliveryResult {
 	out := OwnerDeliveryResult{OperationID: p.ID, Status: p.Status, HTTPCheck: "NOT_RUN", ExpiresAt: p.ExpiresAt}
 	if p.Status != "STAGED" || !verify {
 		return out
@@ -137,6 +140,21 @@ func (d *OwnerDelivery) probe(ctx context.Context, p Publication, verify bool) O
 		return out
 	}
 	links, err := d.verifier.Verify(ctx, p)
+	// HEAD/Range/GET can outlive a grant. Read the owner-bound receipt again
+	// before returning links; a completed transfer does not renew the grant.
+	current, readErr := d.store.Status(principal, p.ID)
+	if errors.Is(readErr, ErrPublicationNotFound) {
+		out.Status = "NOT_FOUND"
+		return out
+	}
+	if readErr != nil || !current.ExpiresAt.Equal(p.ExpiresAt) || !slices.Equal(current.Files, p.Files) {
+		out.Status = "UNKNOWN"
+		return out
+	}
+	if current.Status != "STAGED" {
+		out.Status = current.Status
+		return out
+	}
 	if err != nil {
 		out.HTTPCheck = "FAILED"
 		return out
