@@ -16,15 +16,15 @@ const RecoverySchema = "mcpshka.paired-rollback-recovery/v1"
 var recoveryUnit = regexp.MustCompile(`^mcpshka-release-apply-[a-z0-9-]{1,64}$`)
 
 type recoveryReceipt struct {
-	Schema      string `json:"schema"`
-	Operation   string `json:"operation_id"`
-	Version     string `json:"version"`
-	Restored    string `json:"restored_version"`
-	PlanSHA     string `json:"plan_sha256"`
-	FailureSHA  string `json:"failure_sha256"`
-	Controller  string `json:"controller_sha256"`
-	Broker      string `json:"broker_sha256"`
-	WorkerUnit  string `json:"worker_unit"`
+	Schema     string `json:"schema"`
+	Operation  string `json:"operation_id"`
+	Version    string `json:"version"`
+	Restored   string `json:"restored_version"`
+	PlanSHA    string `json:"plan_sha256"`
+	FailureSHA string `json:"failure_sha256"`
+	Controller string `json:"controller_sha256"`
+	Broker     string `json:"broker_sha256"`
+	WorkerUnit string `json:"worker_unit"`
 }
 
 // ReconcileRollback confirms an already restored pair. It never stops a unit,
@@ -83,9 +83,9 @@ func (u Upgrader) ReconcileRollback() (Result, error) {
 	}
 	for path, pin := range map[string]string{
 		filepath.Join(dir, "controller.previous"): pl.CurrentController,
-		filepath.Join(dir, "broker.previous"): pl.CurrentBroker,
-		u.P.Controller: pl.CurrentController,
-		u.P.Broker: pl.CurrentBroker,
+		filepath.Join(dir, "broker.previous"):     pl.CurrentBroker,
+		u.P.Controller:                            pl.CurrentController,
+		u.P.Broker:                                pl.CurrentBroker,
 	} {
 		raw, err := Read(path, u.Owner, 128<<20)
 		if err != nil || SHA(raw) != pin {
@@ -138,8 +138,36 @@ func (u Upgrader) ReconcileRollback() (Result, error) {
 	} else if err := create(path, raw); err != nil {
 		return nil, err
 	}
+	// Keep the exact plan beside the receipt: the hardened root broker that
+	// reads status cannot see /root, and the copy is hash-checked below.
+	if err := u.savePlanCopy(pl.OperationID, pl.Version); err != nil {
+		return nil, err
+	}
 	return Result{"state": "RECOVERED", "operation_id": pl.OperationID,
 		"version": pl.CurrentVersion, "receipt_sha256": SHA(raw), "original_state": "ROLLBACK_FAILED"}, nil
+}
+
+// savePlanCopy keeps the exact plan beside the recovery receipt. The hardened
+// root broker that reads release status cannot see /root, so verification
+// needs a root-owned copy; the receipt's plan_sha256 still pins it.
+func (u Upgrader) savePlanCopy(operation, version string) error {
+	raw, err := Read(u.P.PlanFile(version), u.Owner, 16384)
+	if err != nil {
+		return err
+	}
+	if SHA(raw) != u.PlanSHA {
+		return Hold("plan changed before its recovery copy was saved")
+	}
+	path := filepath.Join(u.P.ReleaseReports, "rollback-recovery", operation+".plan.json")
+	if existing, err := Read(path, u.Owner, 16384); err == nil {
+		if !bytes.Equal(existing, raw) {
+			return Hold("different recovery plan copy already exists")
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return create(path, raw)
 }
 
 func (u Upgrader) recoveredResources(dir string) error {

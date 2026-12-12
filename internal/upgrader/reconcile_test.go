@@ -153,3 +153,54 @@ func TestWorkerStoppedStrict(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedRecoverySurvivesHiddenRoot(t *testing.T) {
+	u, _, pl, _ := failedRecoveryFixture(t)
+	if _, err := u.ReconcileRollback(); err != nil {
+		t.Fatal(err)
+	}
+	receipt := filepath.Join(u.P.ReleaseReports, "rollback-recovery", pl.OperationID+".json")
+	b, err := Read(receipt, u.Owner, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved recoveryReceipt
+	if json.Unmarshal(b, &saved) != nil {
+		t.Fatal("unreadable receipt")
+	}
+	names, err := filepath.Glob(filepath.Join(u.P.Audit(), pl.OperationID, "*.json"))
+	if err != nil || len(names) == 0 {
+		t.Fatal(err)
+	}
+	failure, err := Read(names[len(names)-1], u.Owner, 65536)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(u.P.ReleaseReports, "rollback-recovery", pl.OperationID+".plan.json")
+	if _, err := Read(copyPath, u.Owner, 16384); err != nil {
+		t.Fatal("recovery receipt has no plan copy")
+	}
+	if err := u.P.ArchivePlans(u.Owner); err != nil {
+		t.Fatal(err)
+	}
+	// The hardened root broker cannot see /root at all.
+	if err := os.Remove(u.P.PlanFile(pl.Version)); err != nil {
+		t.Fatal(err)
+	}
+	restored, sha := u.P.VerifiedRecovery(u.Owner, pl.Version, pl.OperationID, saved.WorkerUnit, failure)
+	if restored != pl.CurrentVersion || sha != SHA(b) {
+		t.Fatalf("receipt plan copy rejected: %q %q", restored, sha)
+	}
+	if err := os.Remove(copyPath); err != nil {
+		t.Fatal(err)
+	}
+	if restored, _ := u.P.VerifiedRecovery(u.Owner, pl.Version, pl.OperationID, saved.WorkerUnit, failure); restored != pl.CurrentVersion {
+		t.Fatal("archived plan rejected")
+	}
+	if err := os.Remove(u.P.PlanArchive(pl.Version)); err != nil {
+		t.Fatal(err)
+	}
+	if restored, _ := u.P.VerifiedRecovery(u.Owner, pl.Version, pl.OperationID, saved.WorkerUnit, failure); restored != "" {
+		t.Fatal("accepted a receipt without its plan")
+	}
+}

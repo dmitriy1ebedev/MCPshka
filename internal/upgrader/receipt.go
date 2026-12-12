@@ -26,7 +26,19 @@ func (p Paths) VerifiedRecovery(owner int, version, operation, unit string, fail
 	}
 	manifest, err := Read(p.PlanFile(version), owner, 16384)
 	if err != nil {
-		return "", ""
+		// The hardened root broker cannot read /root: fall back to the copy
+		// saved next to the receipt, then to the archive. Both are root-owned
+		// and must hash to plan_sha256 pinned in the receipt below.
+		manifest, err = Read(filepath.Join(dir, operation+".plan.json"), owner, 16384)
+		if err != nil {
+			archive := p.PlanArchive(version)
+			if rootDir(filepath.Dir(archive), owner) != nil {
+				return "", ""
+			}
+			if manifest, err = Read(archive, owner, 16384); err != nil {
+				return "", ""
+			}
+		}
 	}
 	plan, err := p.ParsePlan(manifest)
 	if err != nil || plan.Schema != NativePlanSchema || plan.Version != version || plan.OperationID != operation {
