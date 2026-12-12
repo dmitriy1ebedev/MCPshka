@@ -58,6 +58,7 @@ type PublicationRequest struct {
 	TTL                      time.Duration
 	Files                    []PublicationInput
 	ZIPName                  string
+	ScopePin                 string
 }
 type PublishedFile struct {
 	Name         string `json:"name"`

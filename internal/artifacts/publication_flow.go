@@ -1,0 +1,118 @@
+package artifacts
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// PublishSelection describes a commit-pinned batch, not a filesystem or route
+// authorization. The owner and TailnetAudience are established server-side.
+type PublishSelection struct {
+	Repository   string   `json:"path"`
+	Commit       string   `json:"commit"`
+	Artifacts    []string `json:"artifacts"`
+	ZIPName      string   `json:"zip_name,omitempty"`
+	TTLSeconds   int64    `json:"ttl_seconds,omitempty"`
+	AdminSession string   `json:"admin_session_id"`
+	LeaseToken   string   `json:"lease_token"`
+	Key          string   `json:"idempotency_key"`
+}
+type PublicationGrant struct {
+	Principal       string
+	TailnetAudience string
+	Files           []PublicationInput
+}
+
+// AuthorizePublication must validate scoped Face ID, the caller's own writer
+// lease, the registered project and its immutable exports before invoking
+// stage synchronously, with the project guard still held. It supplies both
+// identities from the server's trusted owner mapping.
+type AuthorizePublication func(ctx context.Context, in PublishSelection, stage func(PublicationGrant) error) error
+type OwnerDelivery struct {
+	store     *PublicationStore
+	verifier  *PublicationVerifier
+	authorize AuthorizePublication
+	probeSlot chan struct{}
+}
+type OwnerDeliveryResult struct {
+	OperationID string                    `json:"operation_id"`
+	Status      string                    `json:"status"`
+	HTTPCheck   string                    `json:"http_check"`
+	ExpiresAt   time.Time                 `json:"expires_at"`
+	Downloads   []VerifiedPublicationFile `json:"downloads,omitempty"`
+}
+
+var publicationCommit = regexp.MustCompile("^[0-9a-f]{40}$")
+
+func NewOwnerDelivery(s *PublicationStore, v *PublicationVerifier, a AuthorizePublication) (*OwnerDelivery, error) {
+	if s == nil || v == nil || a == nil {
+		return nil, errors.New("artifact delivery requires storage, a verified origin and an authorization adapter")
+	}
+	return &OwnerDelivery{store: s, verifier: v, authorize: a, probeSlot: make(chan struct{}, 1)}, nil
+}
+func (d *OwnerDelivery) Publish(ctx context.Context, in PublishSelection) (OwnerDeliveryResult, error) {
+	if !filepath.IsAbs(in.Repository) || filepath.Clean(in.Repository) != in.Repository || in.Repository == "/" || !publicationCommit.MatchString(in.Commit) || !validPublicationIdentity(in.AdminSession) || !validPublicationIdentity(in.LeaseToken) || !validPublicationIdentity(in.Key) || len(in.Artifacts) < 1 || len(in.Artifacts) > maxPublicationFiles {
+		return OwnerDeliveryResult{}, errors.New("not a commit-pinned project publication request")
+	}
+	if in.TTLSeconds == 0 {
+		in.TTLSeconds = 600
+	}
+	if in.TTLSeconds < 60 || in.TTLSeconds > int64(maxPublicationTTL/time.Second) {
+		return OwnerDeliveryResult{}, errors.New("invalid publication TTL")
+	}
+	seen := map[string]bool{}
+	for _, rel := range in.Artifacts {
+		if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || strings.ContainsAny(rel, "\\:") || rel == "." || len(rel) > 512 || seen[rel] {
+			return OwnerDeliveryResult{}, errors.New("invalid or duplicate project artifact reference")
+		}
+		seen[rel] = true
+	}
+	refs, _ := json.Marshal(struct {
+		Repository, Commit string
+		Artifacts          []string
+	}{in.Repository, in.Commit, in.Artifacts})
+	var p Publication
+	called := false
+	err := d.authorize(ctx, in, func(g PublicationGrant) error {
+		if called || len(g.Files) != len(in.Artifacts) {
+			return errors.New("publication grant does not match the batch")
+		}
+		called = true
+		var err error
+		p, err = d.store.Publish(ctx, PublicationRequest{Principal: g.Principal, Audience: g.TailnetAudience, Key: in.Key, TTL: time.Duration(in.TTLSeconds) * time.Second, Files: g.Files, ZIPName: in.ZIPName, ScopePin: pubHash(refs)})
+		return err
+	})
+	if err != nil {
+		return OwnerDeliveryResult{}, err
+	}
+	if !called || p.ID == "" {
+		return OwnerDeliveryResult{}, errors.New("publication authorization did not produce a staged receipt")
+	}
+	out := OwnerDeliveryResult{OperationID: p.ID, Status: p.Status, HTTPCheck: "NOT_RUN", ExpiresAt: p.ExpiresAt}
+	if p.Status != "STAGED" {
+		return out, nil
+	}
+	// Stage/lease has ended before probing the private HTTPS route. Permit only
+	// one probe bundle at a time; a saturated verifier retains the same receipt.
+	select {
+	case d.probeSlot <- struct{}{}:
+		defer func() { <-d.probeSlot }()
+	default:
+		out.HTTPCheck = "BUSY"
+		return out, nil
+	}
+	links, err := d.verifier.Verify(ctx, p)
+	if err != nil {
+		out.HTTPCheck = "FAILED"
+		return out, nil
+	}
+	out.Status = "PUBLISHED"
+	out.HTTPCheck = "PASS"
+	out.Downloads = links
+	return out, nil
+}
