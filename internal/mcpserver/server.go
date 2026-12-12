@@ -224,6 +224,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	jobgc.Register(registry.install, manager, registry.store, requireActiveAdmin)
 	processtools.Register(registry.install, manager, uploadOwner, execroute.TestRunnerRoute)
 	registerFilesystemTools(registry, deps)
+	registerOwnerArtifactTools(registry, c.ownerArtifacts)
 	registerHostTools(registry, deps)
 	registerProjectTools(registry, deps)
 	registerLeaseTools(registry, deps)
@@ -277,7 +278,9 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// Lifetime tool usage (MCP-151): only the long-lived HTTP server owns the ledger.
 	defer toolstats.Default.Persist(filepath.Join(filepath.Dir(manager.StateDir()), "tool-usage.json"), time.Minute)()
 
-	mainHandler, mcpHandler := httpHandlers(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive), coordinator)
+	artifactManager := artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
+	defer startOwnerArtifactRuntime(ctx, coordinator, artifactManager)()
+	mainHandler, mcpHandler := httpHandlers(manager, files, authenticator, artifactManager, coordinator)
 	// Optional Face ID portal has a separate socket. MCP is reachable there
 	// only through the OAuth connector (MCPSHKA_OAUTH_ISSUER), never with the
 	// static bearer tokens. A missing origin disables the listener entirely.

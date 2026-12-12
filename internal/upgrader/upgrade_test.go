@@ -43,6 +43,8 @@ func (f *fakeHost) sys() Sys {
 					}
 				}
 				return []byte("\n\n\n"), nil
+			case len(args) == 4 && args[1] == "show" && args[2] == "--property=ActiveState,MainPID":
+				return []byte("ActiveState=inactive\nMainPID=0\n"), nil
 			case len(args) >= 3 && args[1] == "show":
 				return []byte("CPUQuotaPerSecUSec=1s\nCPUWeight=400\nIOWeight=400\nTasksMax=96\n"), nil
 			}
@@ -58,6 +60,7 @@ func (f *fakeHost) sys() Sys {
 			return []byte(`{"ok":true,"installed_version":"0.27.2","rollback_version":"0.27.1","checks":[{"name":"a","ok":true}]}`), 0, nil
 		},
 		BrokerImage: func() ([]byte, error) { return os.ReadFile(f.p.Broker) },
+		ControllerImage: func() ([]byte, error) { return os.ReadFile(f.p.Controller) },
 		Euid:        os.Geteuid,
 		Sleep:       func(time.Duration) {},
 	}
@@ -74,6 +77,7 @@ func setup(t *testing.T) (Upgrader, *fakeHost, Plan) {
 	}
 	p := Paths{
 		Bin: filepath.Join(d, "bin"), Root: filepath.Join(d, "root"), Lock: filepath.Join(d, "deploy.lock"),
+		ReleaseReports: filepath.Join(d, "release-reports"),
 		Controller: filepath.Join(d, "usr/mcpshka"), Broker: filepath.Join(d, "libexec/broker"),
 		Gate: filepath.Join(d, "libexec/gate"), Guarded: filepath.Join(d, "libexec/guarded"),
 
@@ -85,8 +89,10 @@ func setup(t *testing.T) (Upgrader, *fakeHost, Plan) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(p.Root, 0o700); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{p.Root, p.ReleaseReports} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	put := func(path, body string) string {
 		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {

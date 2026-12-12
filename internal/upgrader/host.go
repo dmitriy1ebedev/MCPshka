@@ -26,15 +26,17 @@ type Sys struct {
 	Health func(version string) error
 	// Verify runs the installed controller's verify-production as the service user.
 	Verify func() ([]byte, int, error)
-	// BrokerImage returns the bytes of the running broker's executable.
-	BrokerImage func() ([]byte, error)
+	// Image probes the running process, not just its installed path.
+	BrokerImage     func() ([]byte, error)
+	ControllerImage func() ([]byte, error)
 	Euid        func() int
 	Sleep       func(time.Duration)
 }
 
 // HostSys is production.
 func HostSys(p Paths) Sys {
-	return Sys{Command: command, Health: health, Verify: verifyProduction(p), BrokerImage: brokerImage(p), Euid: os.Geteuid, Sleep: time.Sleep}
+	return Sys{Command: command, Health: health, Verify: verifyProduction(p), BrokerImage: brokerImage(p),
+		ControllerImage: processImage(p.Controller, Writers[1]), Euid: os.Geteuid, Sleep: time.Sleep}
 }
 
 var fixedEnv = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
@@ -98,8 +100,12 @@ func verifyProduction(p Paths) func() ([]byte, int, error) {
 }
 
 func brokerImage(p Paths) func() ([]byte, error) {
+	return processImage(p.Broker, Writers[0])
+}
+
+func processImage(target, unit string) func() ([]byte, error) {
 	return func() ([]byte, error) {
-		raw, err := command("/usr/bin/systemctl", "show", "--value", "--property=MainPID", Writers[0])
+		raw, err := command("/usr/bin/systemctl", "show", "--value", "--property=MainPID", unit)
 		if err != nil {
 			return nil, err
 		}
@@ -108,8 +114,8 @@ func brokerImage(p Paths) func() ([]byte, error) {
 			return nil, errors.New("root broker process unavailable")
 		}
 		exe := filepath.Join("/proc", strconv.Itoa(pid), "exe")
-		if link, err := os.Readlink(exe); err != nil || !strings.HasPrefix(link, p.Broker) {
-			return nil, errors.New("broker process image differs from target")
+		if link, err := os.Readlink(exe); err != nil || link != target {
+			return nil, errors.New("running process image differs from target")
 		}
 		f, err := os.Open(exe)
 		if err != nil {

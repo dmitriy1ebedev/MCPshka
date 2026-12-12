@@ -28,6 +28,10 @@ func Stage(version, current, tree string, images map[string][]byte) (upgrader.Pl
 		len(images["controller"]) == 0 || len(images["broker"]) == 0 {
 		return upgrader.Plan{}, "", upgrader.Hold("invalid paired release staging request")
 	}
+	// Heal plans written before the archive existed: the hardened root broker
+	// reads status without /root (MCP-371). A copy failure must not block the
+	// install; only an old receipt would stay unverified.
+	_ = p.ArchivePlans(0)
 	space := 512<<20 + int64(len(images["controller"])+len(images["broker"]))
 	for _, dir := range []string{p.Root, p.Bin} {
 		if err := upgrader.CheckReserve(dir, space); err != nil {

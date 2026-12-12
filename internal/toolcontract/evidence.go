@@ -70,6 +70,12 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 				args["request_id"] = id
 			}
 		}
+	case "artifact_publication_status":
+		if name == "artifact_publish" {
+			args["idempotency_key"] = in["idempotency_key"]
+		} else {
+			args["operation_id"] = in["operation_id"]
+		}
 	case "artifact_upload_status":
 		if before && name == "artifact_upload_begin" {
 			probe = "state_status"

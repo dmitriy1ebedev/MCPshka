@@ -22,15 +22,16 @@ import (
 // job admission and background maintenance share its exact engines; maintenance
 // must not reconstruct a default engine and discard configured authority.
 type workflowCoordinator struct {
-	indexRepairer *knowledgeops.IndexRepairer
-	selfHeal      *selfheal.Service
-	dockerService *dockerops.Service
-	manager       *jobs.Manager
-	leases        *projectlease.Service
-	deploys       *deploy.Service
-	pipelines     *workflow.Engine
-	integrations  *integrationqueue.Runtime
-	missions      *mission.Controller
+	ownerArtifacts *ownerArtifactRuntime
+	indexRepairer  *knowledgeops.IndexRepairer
+	selfHeal       *selfheal.Service
+	dockerService  *dockerops.Service
+	manager        *jobs.Manager
+	leases         *projectlease.Service
+	deploys        *deploy.Service
+	pipelines      *workflow.Engine
+	integrations   *integrationqueue.Runtime
+	missions       *mission.Controller
 }
 
 func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {

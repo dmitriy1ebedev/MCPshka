@@ -213,6 +213,9 @@ func isCardMutation(name string, input map[string]any) bool {
 }
 
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
+	if isOwnerArtifactMutation(name) {
+		return yieldHash(authn.ClientOwner(ctx) + "\x00" + name + "\x00" + key)
+	}
 	if name == "project_lease_acquire" || name == "project_lease_resume" {
 		return yieldHash(authn.ClientOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
@@ -240,7 +243,7 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 	opts := toolcontract.ProbeOptions{
 		BackupEffect:             haClient().ObserveBackup,
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
-		PrincipalScoped:          in.Tool == "memory_archive" || isCardMutation(in.Tool, in.Input) || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
+		PrincipalScoped:          isOwnerArtifactMutation(in.Tool) || in.Tool == "memory_archive" || isCardMutation(in.Tool, in.Input) || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
 		HandlerUnknown: func(err error) bool {
 			var class *classifiedError

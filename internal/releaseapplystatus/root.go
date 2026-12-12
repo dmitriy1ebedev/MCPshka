@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mcpshka/internal/releaseapply"
+	"mcpshka/internal/upgrader"
 )
 
 var Version = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
@@ -108,6 +109,13 @@ func Root(args []string) ([]byte, error) {
 	switch event.State {
 	case "SUCCEEDED":
 		out["state"] = "SUCCEEDED"
+	case "ROLLBACK_FAILED":
+		unit, _ := out["unit"].(string)
+		restored, receipt := upgrader.Host.VerifiedRecovery(0, version, operation, unit, raw)
+		if restored == "" {
+			return hold("root audit " + event.State + ": " + event.Error)
+		}
+		out["state"], out["restored_version"], out["recovery_receipt_sha256"] = "RECOVERED", restored, receipt
 	case "ROLLED_BACK":
 		out["state"] = "ROLLED_BACK"
 		if Version.MatchString(event.RolledBackTo) && event.RolledBackTo != version && len(event.RollbackErrors) == 0 {

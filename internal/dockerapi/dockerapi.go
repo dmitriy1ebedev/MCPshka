@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"mcpshka/internal/brokerdocker"
 )
 
 const maxBody = 1 << 20
@@ -113,9 +115,13 @@ func PS(ctx context.Context, args []string) ([]byte, bool) {
 	return out.Bytes(), true
 }
 
-// The two inspect templates the broker allows (dockerops Status/Inspect),
+// The fixed inspect templates the broker allows,
 // as paths into the Engine API's container JSON.
 var inspectPaths = map[string][][]string{
+	brokerdocker.LifecycleInspectTemplate: {
+		{"Id"}, {"Name"}, {"State", "Status"}, {"State", "Running"}, {"State", "Paused"}, {"State", "Restarting"},
+		{"State", "Dead"}, {"State", "Pid"}, {"RestartCount"}, {"State", "StartedAt"}, {"State", "FinishedAt"},
+	},
 	"{{json .State}}": {{"State"}},
 	"{{json .Id}}\n{{json .Config.Image}}\n{{json .HostConfig.RestartPolicy.Name}}\n{{json .Config.Labels}}\n{{json .NetworkSettings.Networks}}\n{{json .Mounts}}": {
 		{"Id"}, {"Config", "Image"}, {"HostConfig", "RestartPolicy", "Name"}, {"Config", "Labels"}, {"NetworkSettings", "Networks"}, {"Mounts"}},
@@ -126,6 +132,10 @@ var inspectPaths = map[string][][]string{
 // prints it (the daemon encodes the same types in the same field order);
 // a missing field is null. ok=false means: run the CLI.
 func Inspect(ctx context.Context, args []string) ([]byte, bool) {
+	return inspectWith(ctx, args, Get)
+}
+
+func inspectWith(ctx context.Context, args []string, get func(context.Context, string) ([]byte, error)) ([]byte, bool) {
 	if slices.Equal(args, []string{"mdns", "go2rtc"}) {
 		raw, _ := json.Marshal(mdns(ctx))
 		return raw, true
@@ -139,7 +149,7 @@ func Inspect(ctx context.Context, args []string) ([]byte, bool) {
 	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	body, err := Get(c, "/containers/"+args[3]+"/json")
+	body, err := get(c, "/containers/"+args[3]+"/json")
 	if err != nil {
 		return nil, false
 	}

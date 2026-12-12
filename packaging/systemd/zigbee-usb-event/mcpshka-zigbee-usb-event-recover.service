@@ -1,0 +1,25 @@
+[Unit]
+Description=Recover Zigbee2MQTT after its registered USB coordinator returns
+After=docker.service
+Requisite=docker.service
+ConditionPathExists=/etc/mcpshka/zigbee-usb-event/enabled
+ConditionPathExists=!/etc/mcpshka/zigbee-usb-event/maintenance
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/mcpshka/zigbee-usb-event/adapter.env
+ExecStart=/usr/local/libexec/mcpshka-zigbee-usb-event-recover
+StateDirectory=mcpshka-zigbee-usb-event
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=55
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=docker.service

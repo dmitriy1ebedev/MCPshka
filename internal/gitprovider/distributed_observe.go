@@ -107,6 +107,20 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 	if !p.public {
 		return p.loadRef(ctx, plan, distributedci.Ref(plan), -1)
 	}
+	// GitVerse does not support these slash-containing branch filters.
+	// Its unfiltered page is identical for every public shard in this pass.
+	if p.Client.site == GitVerse {
+		runs, err := p.readRuns(ctx, "")
+		if err != nil {
+			return err
+		}
+		for n := range plan.Shards {
+			if err := p.observeRuns(ctx, plan, distributedci.ShardRef(plan, n), n, runs); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for n := range plan.Shards {
 		if err := p.loadRef(ctx, plan, distributedci.ShardRef(plan, n), n); err != nil {
 			return err
@@ -116,12 +130,20 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 }
 
 func (p *CIProvider) loadRef(ctx context.Context, plan distributedci.Plan, branch string, shard int) error {
+	runs, err := p.readRuns(ctx, branch)
+	if err != nil {
+		return err
+	}
+	return p.observeRuns(ctx, plan, branch, shard, runs)
+}
+
+func (p *CIProvider) readRuns(ctx context.Context, branch string) ([]ciRun, error) {
 	c := p.Client
 	route := p.route()
 	var runs []ciRun
 	if c.site == MosHub {
 		if e := c.ciJSON(ctx, "GET", route+"/pipelines?ref="+url.QueryEscape(branch)+"&per_page=100", nil, &runs); e != nil {
-			return e
+			return nil, e
 		}
 	} else {
 		var data struct {
@@ -139,13 +161,19 @@ func (p *CIProvider) loadRef(ctx context.Context, plan distributedci.Plan, branc
 			query = "?per_page=100"
 		}
 		if e := c.ciJSON(ctx, "GET", runsPath+query, nil, &data); e != nil {
-			return e
+			return nil, e
 		}
 		runs = data.WorkflowRuns
 		if c.site == GitVerse && len(data.Runs) > 0 {
 			runs = data.Runs
 		}
 	}
+	return runs, nil
+}
+
+func (p *CIProvider) observeRuns(ctx context.Context, plan distributedci.Plan, branch string, shard int, runs []ciRun) error {
+	c := p.Client
+	route := p.route()
 	for _, r := range runs {
 		if p.public && c.site == GitHub && strings.SplitN(r.Path, "@", 2)[0] != ".github/workflows/"+ciWorkflow {
 			continue

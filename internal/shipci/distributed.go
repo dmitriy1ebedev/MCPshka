@@ -39,8 +39,10 @@ func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 		return "CI_OBSERVING", e.Error(), again
 	}
 	switch Str(st, "state") {
-	case "PASS", "MODULE_REQUIRED":
+	case "PASS":
 		return "", "", ""
+	case "MODULE_REQUIRED":
+		return "CI_HOLD", "external CI has not covered every shard; H96 fallback requires an explicit exception", "restore an external runner or explicitly approve a bounded H96 exception"
 	case "FAILED":
 		detail := Str(st, "detail")
 		if detail == "" {
@@ -50,10 +52,10 @@ func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 	case "HOLD":
 		return "CI_HOLD", holdDetail(st), "inspect the provider observation"
 	default:
-		// A shard no platform takes runs on H96 now, beside the platforms:
-		// the preparation drives both (01.12: it waited ~20 min for them).
+		// A planned H96 shard is not external CI evidence. Hold even while
+		// other shards are still running; never launch a local test implicitly.
 		if moduleRequired(st["shards"]) {
-			return "", "", ""
+			return "CI_HOLD", "external CI has not covered every shard; H96 fallback requires an explicit exception", "restore an external runner or explicitly approve a bounded H96 exception"
 		}
 		return "CI_RUNNING", Str(st, "table"), again
 	}

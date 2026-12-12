@@ -142,7 +142,11 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		in.TargetBranch = "main"
 	}
 	if in.Evidence == "" {
-		in.Evidence = "module"
+		if in.Path == "/root/repos/mcpshka" {
+			in.Evidence = "distributed"
+		} else {
+			in.Evidence = "module"
+		}
 	}
 	if in.Attempt == 0 {
 		in.Attempt = 1

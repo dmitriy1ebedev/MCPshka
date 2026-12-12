@@ -19,12 +19,20 @@ func (w *Watcher) readyToApply(ctx context.Context, it *Item, now time.Time) boo
 	switch state := str(st, "state"); state {
 	case "INSTALLED":
 		it.move(now, "VERIFY", "installed; verifying production")
-	case "FAILED":
+	case "RECOVERED", "FAILED":
+		if state == "RECOVERED" && (str(st, "restored_version") != it.PreviousVersion || str(st, "recovery_receipt_sha256") == "") {
+			it.Detail, it.UpdatedAt = "HOLD: recovery receipt differs from the rollback checkpoint", now
+			return false
+		}
 		if it.Card != "" && it.ApplySession != "" {
 			if err := w.CardObserver.Cancel(ctx, it.cardObservation()); err != nil {
 				it.Detail, it.UpdatedAt = truncateRunes("HOLD: cannot clear card observation: "+err.Error(), 600), now
 				return false
 			}
+		}
+		if state == "RECOVERED" {
+			it.move(now, "FAILED", "original install failed; recovery verified by receipt "+str(st, "recovery_receipt_sha256"))
+			return false
 		}
 		it.move(now, "FAILED", "install failed; observed "+str(st, "observed_state")+", installed "+str(st, "installed_version")+": "+str(st, "hold_reason"))
 	case "APPLYING":

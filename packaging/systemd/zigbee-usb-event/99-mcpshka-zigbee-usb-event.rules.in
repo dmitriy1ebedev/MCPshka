@@ -1,0 +1,3 @@
+# Render @SONOFF_SERIAL@ from the owner-approved, verified udev identity.
+# Without rendering this template does not match the device.
+ACTION=="add", SUBSYSTEM=="tty", ENV{ID_VENDOR_ID}=="10c4", ENV{ID_MODEL_ID}=="ea60", ENV{ID_SERIAL_SHORT}=="@SONOFF_SERIAL@", TAG+="systemd", ENV{SYSTEMD_WANTS}+="mcpshka-zigbee-usb-event-recover.service"
