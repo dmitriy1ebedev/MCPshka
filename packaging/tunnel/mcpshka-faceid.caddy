@@ -1,0 +1,28 @@
+http://:8798 {
+    bind {$MCPSHKA_SITE_CADDY_BRIDGE_IP:172.17.0.1}
+    @allowed path /approval/* /passkey/enroll /passkey/enroll/* /connections /connections/* /runner/* /storage/connect/* /storage/callback /mcp /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
+    handle @allowed {
+        reverse_proxy 127.0.0.1:8799 {
+            header_up Host {$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test}
+            header_up X-Forwarded-Proto https
+        }
+    }
+    handle {
+        respond "Not found" 404
+    }
+}
+
+# Keep the HTTPS hostname for the Face ID origin and callback on the LAN listener.
+{$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test} {
+    bind {$MCPSHKA_SITE_LAN_IP:192.0.2.10}
+    @allowed path /approval/* /passkey/enroll /passkey/enroll/* /connections /connections/* /runner/* /storage/connect/* /storage/callback /mcp /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
+    handle @allowed {
+        reverse_proxy 127.0.0.1:8799 {
+            header_up Host {$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test}
+            header_up X-Forwarded-Proto https
+        }
+    }
+    handle {
+        respond "Not found" 404
+    }
+}
