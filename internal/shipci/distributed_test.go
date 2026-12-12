@@ -27,7 +27,7 @@ func TestDistributedGateNeverSealsCodeFailure(t *testing.T) {
 		if state == "FAILED" && detail != "pkg sample_test.go:42" {
 			t.Fatal(detail)
 		}
-		if (stage == "") != (state == "PASS" || state == "MODULE_REQUIRED") {
+		if (stage == "") != (state == "PASS") {
 			t.Fatal(state, stage)
 		}
 	}
@@ -52,10 +52,10 @@ func TestDistributedPublishKeyHoldsAcrossPolls(t *testing.T) {
 	}
 }
 
-// 01.12: the H96 shard starts beside the platforms, not after them.
-func TestDistributedGateStartsRequiredShardEarly(t *testing.T) {
+// A missing external shard remains HOLD even while the others are running.
+func TestDistributedGateHoldsRequiredShard(t *testing.T) {
 	for text, want := range map[string]string{
-		"{\"state\":\"RUNNING\",\"shards\":[{\"state\":\"RUNNING\"},{\"state\":\"REQUIRED\"}]}": "",
+		"{\"state\":\"RUNNING\",\"shards\":[{\"state\":\"RUNNING\"},{\"state\":\"REQUIRED\"}]}": "CI_HOLD",
 		"{\"state\":\"RUNNING\",\"shards\":[{\"state\":\"RUNNING\"},{\"state\":\"PASS\"}]}":     "CI_RUNNING",
 	} {
 		g := Gate{Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Bucket: "1", Key: func(s string) string { return s }, Call: func(_ context.Context, tool string, args map[string]any) (map[string]any, error) {

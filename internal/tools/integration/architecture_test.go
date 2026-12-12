@@ -117,7 +117,7 @@ func TestShipAutoUsesFencedDistributedEvidence(t *testing.T) {
 			return map[string]any{"id": "executor"}, nil
 		case "job_output":
 			if args["job_id"] == "forge" {
-				return map[string]any{"text": `{"state":"MODULE_REQUIRED","table":"untrusted"}`}, nil
+				return map[string]any{"text": `{"state":"PASS","table":"untrusted"}`}, nil
 			}
 			raw, _ := json.Marshal(map[string]any{"state": "FENCED", "result": map[string]any{"state": "SUCCEEDED", "output": "verified\n" + table}})
 			return map[string]any{"text": string(raw)}, nil
