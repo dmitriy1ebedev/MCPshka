@@ -39,6 +39,9 @@ type ownerPublicationRevokeInput struct {
 }
 
 func (a *Runtime) owner(ctx context.Context) (string, error) {
+	if a == nil {
+		return "", unavailable()
+	}
 	actor, ok := authn.IdentityFromContext(ctx)
 	if !ok || actor.ID != a.config.Principal {
 		return "", failure.Rejected("ARTIFACT_OWNER_REQUIRED", "artifact_publish", "registered artifact owner required", nil)
@@ -72,8 +75,8 @@ func (a *Runtime) authorizer(c Deps, source *artifacts.Manager) artifacts.Author
 	}
 }
 
-// startOwnerArtifactRuntime is optional. No manifest means no listener and
-// no RPC registration. The externally approved Serve topology is never
+// Start is optional. No manifest means no listener and
+// the registered tools fail closed without side effects. The externally approved Serve topology is never
 // created or edited in-process; a failed optional endpoint won't stop MCP.
 type Deps struct {
 	Manager       *jobs.Manager
@@ -162,10 +165,13 @@ func Start(ctx context.Context, c Deps, source *artifacts.Manager) (*Runtime, fu
 	}
 }
 
+func unavailable() error {
+	return failure.Rejected("ARTIFACT_INGRESS_UNAVAILABLE", "artifact_publish", "private artifact ingress is not provisioned", nil)
+}
+
+// Register exposes stable schemas even before provisioning. All handlers fail
+// closed then, so documentation and discovery do not advertise dead names.
 func Register(add func(tooldef.Def), a *Runtime) {
-	if a == nil {
-		return
-	}
 	closed, no, yes := false, false, true
 	add(tooldef.New(&mcp.Tool{Name: "artifact_publication_status", Description: "Owner-only receipt for an artifact operation by operation_id or original idempotency_key. Optionally recheck private HTTPS; never repeats publication.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ownerPublicationStatusInput) (*mcp.CallToolResult, artifacts.OwnerDeliveryResult, error) {
@@ -178,6 +184,9 @@ func Register(add func(tooldef.Def), a *Runtime) {
 		}))
 	add(tooldef.New(&mcp.Tool{Name: "artifact_publish", Description: "Owner Face ID and own project lease: publish a pinned verified package export batch to provisioned private Tailscale, optionally as ZIP. Returns links only after full HTTPS proof.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &closed}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in artifacts.PublishSelection) (*mcp.CallToolResult, artifacts.OwnerDeliveryResult, error) {
+			if a == nil {
+				return nil, artifacts.OwnerDeliveryResult{}, unavailable()
+			}
 			out, e := a.delivery.Publish(ctx, in)
 			return nil, out, e
 		}))
