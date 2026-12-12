@@ -133,9 +133,11 @@ def reconcile():
     if os.geteuid() != 0:
         hold("root approval required")
     safe_dir(ROOT)
-    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
-    with os.fdopen(os.open(LOCK, flags, 0o600), "r+b", buffering=0) as deploy, os.fdopen(
-            os.open(ROOT + "/ha-automations.lock", flags, 0o600), "r+b", buffering=0) as task:
+    # Existing locks are flocked exclusively through read-only descriptors:
+    # the approved task's strict filesystem sandbox need not write either lock.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with os.fdopen(os.open(LOCK, flags), "rb", buffering=0) as deploy, os.fdopen(
+            os.open(ROOT + "/ha-automations.lock", flags), "rb", buffering=0) as task:
         for fd in (deploy, task):
             info = os.fstat(fd.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != OWNER or info.st_nlink != 1 or info.st_mode & 0o022:

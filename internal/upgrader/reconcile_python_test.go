@@ -17,6 +17,10 @@ func TestApprovedRecoveryHelperFixture(t *testing.T) {
 		{"original audit drift", "audit", false}, {"installed drift", "installed", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			u, _, pl, _ := failedRecoveryFixture(t)
+			// Simulate the approved task's strict read-only mount for both locks.
+			for _, lock := range []string{u.P.Lock, filepath.Join(u.P.Root, "ha-automations.lock")} {
+				if err := os.Chmod(lock, 0400); err != nil { t.Fatal(err) }
+			}
 			if tc.corruption == "backup" {
 				os.WriteFile(filepath.Join(u.P.Audit(), pl.OperationID, "controller.previous"), []byte("foreign"), 0600)
 			}
