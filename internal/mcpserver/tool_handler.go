@@ -302,6 +302,16 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		if tool.Name == "module_ship" || tool.Name == "train_run" || tool.Name == "release_build_prepare" || (tool.Name == "project_lease_resume" && (input["token"] == nil || input["token"] == "")) {
 			return handler()
 		}
+		if tool.Name == "artifact_publish" {
+			// Publication replay is observation only. Do not return old actionable
+			// links after expiry/revocation or restage if the store has changed.
+			reader := r.lookupTool("artifact_publication_status").reader
+			if reader == nil {
+				return nil, nil, errors.New("owner artifact status authority unavailable")
+			}
+			out, err := reader(ctx, map[string]any{"idempotency_key": input["idempotency_key"], "verify": true})
+			return nil, out, err
+		}
 		previousResult, previous, _, err := readReceipt(ledgerKey, operation, fingerprint)
 		if err != nil {
 			return nil, nil, err

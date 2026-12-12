@@ -93,9 +93,39 @@ func (d *OwnerDelivery) Publish(ctx context.Context, in PublishSelection) (Owner
 	if !called || p.ID == "" {
 		return OwnerDeliveryResult{}, errors.New("publication authorization did not produce a staged receipt")
 	}
+	return d.probe(ctx, p, true), nil
+}
+
+// Status reports the durable receipt and optionally repeats the read-only
+// HTTPS verification. The retry key is scoped to the authenticated owner.
+func (d *OwnerDelivery) Status(ctx context.Context, principal, id, key string, verify bool) (OwnerDeliveryResult, error) {
+	if !validPublicationIdentity(principal) || (id == "") == (key == "") {
+		return OwnerDeliveryResult{}, errors.New("exactly one publication ID or retry key is required")
+	}
+	if key != "" {
+		if !validPublicationIdentity(key) {
+			return OwnerDeliveryResult{}, errors.New("invalid publication retry key")
+		}
+		identity, _ := json.Marshal([2]string{principal, key})
+		id = pubHash(identity)
+	}
+	if !publicationDigest.MatchString(id) {
+		return OwnerDeliveryResult{}, errors.New("invalid publication ID")
+	}
+	p, err := d.store.Status(principal, id)
+	if errors.Is(err, ErrPublicationNotFound) {
+		return OwnerDeliveryResult{OperationID: id, Status: "NOT_FOUND", HTTPCheck: "NOT_RUN"}, nil
+	}
+	if err != nil {
+		return OwnerDeliveryResult{}, err
+	}
+	return d.probe(ctx, p, verify), nil
+}
+
+func (d *OwnerDelivery) probe(ctx context.Context, p Publication, verify bool) OwnerDeliveryResult {
 	out := OwnerDeliveryResult{OperationID: p.ID, Status: p.Status, HTTPCheck: "NOT_RUN", ExpiresAt: p.ExpiresAt}
-	if p.Status != "STAGED" {
-		return out, nil
+	if p.Status != "STAGED" || !verify {
+		return out
 	}
 	// Stage/lease has ended before probing the private HTTPS route. Permit only
 	// one probe bundle at a time; a saturated verifier retains the same receipt.
@@ -104,15 +134,15 @@ func (d *OwnerDelivery) Publish(ctx context.Context, in PublishSelection) (Owner
 		defer func() { <-d.probeSlot }()
 	default:
 		out.HTTPCheck = "BUSY"
-		return out, nil
+		return out
 	}
 	links, err := d.verifier.Verify(ctx, p)
 	if err != nil {
 		out.HTTPCheck = "FAILED"
-		return out, nil
+		return out
 	}
 	out.Status = "PUBLISHED"
 	out.HTTPCheck = "PASS"
 	out.Downloads = links
-	return out, nil
+	return out
 }
