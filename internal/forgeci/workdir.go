@@ -3,11 +3,13 @@ package forgeci
 import (
 	"context"
 	"errors"
-	"mcpshka/internal/failure"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/repopath"
 )
 
 // Workdir validates pinned sibling Git checkout for immutable CI reads.
@@ -22,7 +24,7 @@ func Workdir(workdir, root, mode, leaseToken, commit string) (string, error) {
 	}
 	path := filepath.Clean(workdir)
 	if path != workdir || !filepath.IsAbs(path) || path == root ||
-		filepath.Dir(path) != filepath.Dir(root) || leaseToken == "" ||
+		(filepath.Dir(path) != filepath.Dir(root) && repopath.Worktree(path) != root) || leaseToken == "" ||
 		(mode != "plan" && mode != "publish" && mode != "status") {
 		return reject()
 	}
@@ -33,7 +35,7 @@ func Workdir(workdir, root, mode, leaseToken, commit string) (string, error) {
 	git := func(dir string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		argv := append([]string{"-C", dir}, args...)
+		argv := append([]string{"--no-optional-locks", "-C", dir}, args...)
 		raw, err := exec.CommandContext(ctx, "/usr/bin/git", argv...).Output()
 		return strings.TrimSpace(string(raw)), err
 	}
@@ -47,6 +49,10 @@ func Workdir(workdir, root, mode, leaseToken, commit string) (string, error) {
 	}
 	head, err := git(path, "rev-parse", "HEAD")
 	if err != nil || head != commit {
+		return reject()
+	}
+	dirty, err := git(path, "status", "--porcelain", "--untracked-files=normal")
+	if err != nil || dirty != "" {
 		return reject()
 	}
 	return path, nil

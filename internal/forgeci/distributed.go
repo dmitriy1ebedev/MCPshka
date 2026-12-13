@@ -40,7 +40,7 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 	}
 	if e != nil {
 		code := "DISTRIBUTED_PLAN_REFUSED"
-		if mode == "plan" && errors.Is(e, opencore.ErrCIPolicyRefused) {
+		if errors.Is(e, opencore.ErrCIPolicyRefused) {
 			code = "DISTRIBUTED_EXPORT_POLICY_REFUSED"
 		}
 		b, _ := json.Marshal(map[string]string{"state": "HOLD", "code": code, "commit": commit, "detail": e.Error()})

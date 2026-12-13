@@ -123,6 +123,13 @@ func TestForgeCIImmutablyPublishesFromOwnedSiblingWithoutRootWriter(t *testing.T
 	if _, err := forgeCIWorkdir(in, root); err == nil {
 		t.Fatal("unrelated repository was trusted as a sibling")
 	}
+	in.Workdir = sibling
+	if err := os.WriteFile(filepath.Join(sibling, "untracked"), []byte("dirty"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := forgeCIWorkdir(in, root); err == nil {
+		t.Fatal("dirty sibling accepted")
+	}
 	link := filepath.Join(base, "mcpshka-link")
 	if err := os.Symlink(sibling, link); err != nil {
 		t.Fatal(err)

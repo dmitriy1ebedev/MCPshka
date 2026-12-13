@@ -27,6 +27,23 @@ type CommitResult struct {
 // committing on main.
 var integratedRoot = "/root/repos/mcpshka"
 
+// CheckCommitBranch rejects protected main before callers acquire a writer.
+// The commit itself repeats this check while the writer fence is held.
+func CheckCommitBranch(root string) error {
+	if root != integratedRoot {
+		return nil
+	}
+	out, stderr, _, truncated, err := runBounded(root, 3*time.Second, 8192, "git",
+		"-c", "safe.directory="+root, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil || truncated {
+		return failure.Rejected("COMMIT_BRANCH_UNVERIFIED", "gitops.CheckCommitBranch", "protected checkout branch could not be verified", commandError("git rev-parse", err, stderr))
+	}
+	if strings.TrimSpace(string(out)) == "main" {
+		return failure.Rejected("COMMIT_INTEGRATED_MAIN", "gitops.CheckCommitBranch", "MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it", nil)
+	}
+	return nil
+}
+
 // Commit records exactly files (repo-relative) with message, so an agent
 // whose client refuses raw git can still check in a reviewed change. The
 // caller holds the project lease; nothing outside files is committed.
@@ -84,10 +101,8 @@ func (s *Service) commitChanges(path string, files, deletes []string, message st
 	if v, err := archlint.CheckTree(root); err == nil && len(v) > 0 {
 		return refuse("COMMIT_ARCHLINT_CAP", "archlint caps (mcpshka archlint shows the matrix): "+strings.Join(v, "; ")+": move the family to its own package", nil)
 	}
-	if root == integratedRoot {
-		if branch, _ := git("rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(branch) == "main" {
-			return refuse("COMMIT_INTEGRATED_MAIN", "MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it", nil)
-		}
+	if err := CheckCommitBranch(root); err != nil {
+		return CommitResult{}, err
 	}
 	hooks := "/dev/null"
 	if expected != nil {
