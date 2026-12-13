@@ -61,6 +61,13 @@ func (a *Runtime) authorizer(c Deps, source *artifacts.Manager) artifacts.Author
 		if err = adminops.RequireActive(ctx, in.AdminSession); err != nil {
 			return failure.BeforeDispatch(err)
 		}
+		if len(in.ImportIDs) > 0 {
+			files, err := a.config.ResolveApprovedImports(in.ImportIDs, time.Now(), time.Duration(in.TTLSeconds)*time.Second)
+			if err != nil {
+				return failure.BeforeDispatch(err)
+			}
+			return stage(artifacts.PublicationGrant{Principal: owner, TailnetAudience: a.config.Audience, Files: files})
+		}
 		current, held := c.Leases.HeldByCaller(ctx, in.Repository)
 		if !held || subtle.ConstantTimeCompare([]byte(current.Token), []byte(in.LeaseToken)) != 1 {
 			return failure.Rejected("ARTIFACT_PROJECT_LEASE_REQUIRED", "artifact_publish", "acquire your scoped project write lease before publishing", nil)
@@ -182,7 +189,7 @@ func Register(add func(tooldef.Def), a *Runtime) {
 			out, e := a.delivery.Status(ctx, owner, in.OperationID, in.Key, in.Verify)
 			return nil, out, e
 		}))
-	add(tooldef.New(&mcp.Tool{Name: "artifact_publish", Description: "Owner Face ID and own project lease: publish a pinned verified package export batch to provisioned private Tailscale, optionally as ZIP. Returns links only after full HTTPS proof.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &closed}},
+	add(tooldef.New(&mcp.Tool{Name: "artifact_publish", Description: "Owner Face ID: publish exact manifest-approved import IDs or verified package exports with your project lease to provisioned private Tailscale, optionally as ZIP. Returns links only after full HTTPS proof.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &closed}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in artifacts.PublishSelection) (*mcp.CallToolResult, artifacts.OwnerDeliveryResult, error) {
 			if a == nil {
 				return nil, artifacts.OwnerDeliveryResult{}, unavailable()

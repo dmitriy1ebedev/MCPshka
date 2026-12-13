@@ -26,6 +26,9 @@ StateDirectory=mcpshka
 # the service reads $CREDENTIALS_DIRECTORY/mcpshka.<name> before old files.
 ImportCredential=mcpshka.*
 StateDirectoryMode=0700
+# Isolated owner-artifact ingress; systemd owns its lifetime and cleanup.
+RuntimeDirectory=mcpshka/owner-artifacts
+RuntimeDirectoryMode=0700
 
 NoNewPrivileges=true
 PrivateTmp=true

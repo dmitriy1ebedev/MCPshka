@@ -120,6 +120,10 @@ func Cgroups(raw string) []string {
 	return out
 }
 func List(filter, order string, limit int) ([]Process, error) {
+	return listProc("/proc", filter, order, limit)
+}
+
+func listProc(root, filter, order string, limit int) ([]Process, error) {
 	if len(filter) > 256 {
 		return nil, errors.New("filter exceeds 256 bytes")
 	}
@@ -129,7 +133,7 @@ func List(filter, order string, limit int) ([]Process, error) {
 	if order != "cpu" && order != "rss" && order != "pid" {
 		return nil, errors.New("sort must be cpu, rss or pid")
 	}
-	raw, err := ReadFile("/proc/uptime")
+	raw, err := ReadFile(filepath.Join(root, "uptime"))
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +145,7 @@ func List(filter, order string, limit int) ([]Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	dirs, err := os.ReadDir("/proc")
+	dirs, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +156,7 @@ func List(filter, order string, limit int) ([]Process, error) {
 		if e != nil {
 			continue
 		}
-		p, e := Read("/proc", pid, uptime)
+		p, e := Read(root, pid, uptime)
 		if e != nil {
 			continue
 		}
