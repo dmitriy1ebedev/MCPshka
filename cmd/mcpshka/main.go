@@ -172,6 +172,17 @@ func main() {
 		if err := enc.Encode(result); err != nil {
 			log.Fatal(err)
 		}
+	case "owner-serve-preflight":
+		if len(os.Args) != 3 {
+			log.Fatal("usage: mcpshka owner-serve-preflight <registered-tailnet-host:8448>")
+		}
+		result := ownerServePreflight(ctx, os.Args[2])
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		if result.State != "BASELINE_VALID" {
+			os.Exit(1)
+		}
 	case "verify-production":
 		result, err := verify.New(policy.Default()).Verify(ctx, "/root/repos/mcpshka", mcpserver.Version)
 		if err != nil {
@@ -426,7 +437,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|owner-serve-preflight|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
 		os.Exit(2)
 	}
 }

@@ -3,11 +3,15 @@ package forge
 import (
 	"context"
 	"path/filepath"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/audit"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/knowledge"
+	"mcpshka/internal/statestore"
 	"mcpshka/internal/tooldef"
 )
 
@@ -56,7 +60,28 @@ func Register(add func(tooldef.Def), m interface {
 		payload := in
 		payload.LeaseToken = digest(in.LeaseToken)
 		out, err := idempotency.Run(store, key, "forge_ci", payload, func() (jobs.Snapshot, error) {
-			return m.StartWithOptions(forgeci.Command, args, workdir, opts)
+			// This local advisory is read only for a new immutable core
+			// dispatch. Replays and status calls do not rescan memory.
+			type matrixSource interface {
+				Database() *statestore.DB
+				AuditLogger() *audit.Logger
+			}
+			source, observe := m.(matrixSource)
+			observe = observe && len(args) == 4 && (in.Mode == "publish" || in.Mode == "rerun")
+			var matrix knowledge.CIMatrixPreflight
+			if observe {
+				checkCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+				matrix = knowledge.ReadCIMatrixForDispatch(checkCtx, source.Database())
+				cancel()
+			}
+			started, startErr := m.StartWithOptions(forgeci.Command, args, workdir, opts)
+			if observe && source.AuditLogger() != nil {
+				_ = source.AuditLogger().Log(audit.Event{Type: "ci_matrix_preflight", JobID: started.ID,
+					Result: matrix.State, Details: map[string]any{
+						"revision": matrix.Revision, "commit": in.Commit, "provider": in.Provider,
+					}})
+			}
+			return started, startErr
 		})
 		return nil, out, err
 	}))
