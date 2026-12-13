@@ -30,6 +30,7 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 	release := p.Digest != ""
 	available := map[string]Provider{}
 	observed := map[string]map[int]Observation{}
+	observeHold := ""
 	for _, site := range providers {
 		if err := site.Probe(ctx); err == nil {
 			available[site.Name()] = site
@@ -45,7 +46,17 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 					return r
 				}
 				if available[site.Name()] != nil {
-					r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: "CI_OBSERVE_FAILED", Detail: probeDetail(e)})
+					code := "CI_OBSERVE_FAILED"
+					switch {
+					case errors.Is(e, ErrObserverPagination):
+						code = "CI_OBSERVE_PAGINATION"
+					case errors.Is(e, ErrObserverTimeout), errors.Is(e, context.DeadlineExceeded):
+						code = "CI_OBSERVE_TIMEOUT"
+					}
+					if release && code != "CI_OBSERVE_FAILED" {
+						observeHold = code
+					}
+					r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: code, Detail: probeDetail(e)})
 				}
 				delete(available, site.Name())
 				break
@@ -117,6 +128,10 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			r.State = "RUNNING"
 			continue
 		}
+		if observeHold != "" {
+			r.Shards = append(r.Shards, Observation{Shard: n, State: "UNKNOWN"})
+			continue
+		}
 		selected := false
 		for _, site := range order {
 			adapter, ok := available[site]
@@ -160,6 +175,10 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		} else {
 			r.State = "RUNNING"
 		}
+	}
+	if observeHold != "" {
+		r.State, r.Code = "HOLD", observeHold
+		r.NextSafeAction = "restore provider observation for this exact snapshot; do not redispatch"
 	}
 	if fallback && r.State == "PASS" {
 		r.State = "MODULE_REQUIRED"

@@ -8,11 +8,12 @@ import (
 )
 
 type fakeSite struct {
-	name   string
-	down   bool
-	state  string
-	tamper bool
-	starts int
+	name       string
+	down       bool
+	state      string
+	tamper     bool
+	observeErr error
+	starts     int
 }
 
 func (f *fakeSite) Name() string { return f.name }
@@ -23,6 +24,9 @@ func (f *fakeSite) Probe(context.Context) error {
 	return nil
 }
 func (f *fakeSite) Observe(_ context.Context, p Plan, n int) (Observation, bool, error) {
+	if f.observeErr != nil {
+		return Observation{}, false, f.observeErr
+	}
 	if f.state == "" {
 		return Observation{}, false, nil
 	}
@@ -59,6 +63,19 @@ func TestUnavailableAndInfraReassignOnlyAffectedShard(t *testing.T) {
 		}
 	}
 }
+func TestReleaseObserverIncompleteDoesNotRedispatch(t *testing.T) {
+	p := fixture(t)
+	p.Digest = p.Commit
+	for _, e := range []error{ErrObserverPagination, ErrObserverTimeout} {
+		a := &fakeSite{name: "github", observeErr: e}
+		b := &fakeSite{name: "moshub"}
+		r := Drive(context.Background(), p, []Provider{a, b}, time.Now(), true)
+		if r.State != "HOLD" || r.Code == "" || len(r.Shards) != len(p.Shards) || b.starts != 0 {
+			t.Fatal(r)
+		}
+	}
+}
+
 func TestCodeFailureAndTamperNeverFallBack(t *testing.T) {
 	p := fixture(t)
 	for _, tamper := range []bool{false, true} {

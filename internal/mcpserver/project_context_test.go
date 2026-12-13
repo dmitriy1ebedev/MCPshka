@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"mcpshka/internal/projectctx"
 	"os"
@@ -46,13 +47,29 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := projectContext(context.Background(), m, ProjectContextInput{Path: root})
+	got, err := projectContext(context.Background(), m, ProjectContextInput{Path: root, Detail: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Trust != "UNTRUSTED" || got.CurrentItem == nil || got.CurrentItem.ID != "P7" || !got.Git.Dirty || got.Profile != "mcpshka" || got.Test == nil || got.Build == nil || got.DeployProfile != "" {
 		t.Fatalf("context missing or overclaims capabilities: %+v", got)
 	}
+	compact, err := projectContext(context.Background(), m, ProjectContextInput{Path: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compactJSON, err := json.Marshal(compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compact.CurrentItem != nil || compact.Revision != got.Revision || !compact.Git.Dirty || len(compactJSON) >= len(fullJSON) {
+		t.Fatalf("compact handoff lost resumption evidence or grew: %s", compactJSON)
+	}
+	t.Logf("project_context response JSON: %d bytes full, %d compact (one call each)", len(fullJSON), len(compactJSON))
 	nested := filepath.Join(root, "nested")
 	if err := os.Mkdir(nested, 0700); err != nil {
 		t.Fatal(err)
@@ -60,7 +77,7 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(nested, "go.mod"), []byte("module nested\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := projectContext(context.Background(), m, ProjectContextInput{Path: nested}); err != nil || got.Root != root || got.CurrentItem == nil || got.CurrentItem.ID != "P7" {
+	if got, err := projectContext(context.Background(), m, ProjectContextInput{Path: nested, Detail: true}); err != nil || got.Root != root || got.CurrentItem == nil || got.CurrentItem.ID != "P7" {
 		t.Fatalf("nested Git ownership lost: %+v %v", got, err)
 	}
 	scan, err := roadmapscan.Load(filepath.Join(root, "ROADMAP.md"), "")
@@ -83,7 +100,7 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	if err := syscall.Mkfifo(filepath.Join(root, "ROADMAP.md"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := projectContext(context.Background(), m, ProjectContextInput{Path: root}); err == nil {
+	if _, err := projectContext(context.Background(), m, ProjectContextInput{Path: root, Detail: true}); err == nil {
 		t.Fatal("FIFO roadmap accepted")
 	}
 }
