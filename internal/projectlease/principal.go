@@ -146,11 +146,11 @@ func (s *Service) ProjectWrite(m *jobs.Manager, workflowGuard func(string, strin
 
 func (s *Service) JobHolder(workflowGuard func(string, string) error) func(string, string, string, bool, func(string) error) (string, error) {
 	return func(path, principal, token string, readOnly bool, idle func(string) error) (string, error) {
+		if readOnly && token == "" {
+			return "", nil
+		}
 		root, err := s.Worktree(path)
 		if err != nil {
-			if readOnly && token == "" {
-				return "", nil
-			}
 			return "", err
 		}
 		if token != "" {

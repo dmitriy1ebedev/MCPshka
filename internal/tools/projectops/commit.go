@@ -38,6 +38,9 @@ func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops
 			if err != nil {
 				return effectreconcile.Target{}, "", err
 			}
+			if err := gitops.CheckCommitBranch(root); err != nil {
+				return effectreconcile.Target{}, "", err
+			}
 			head, _ := gitops.CommitHEAD(root)
 			return effectreconcile.Target{Kind: "git-ref", Name: root, Action: marker}, head, nil
 		}, effectreconcile.CommitProbe, func() (gitops.CommitResult, error) {

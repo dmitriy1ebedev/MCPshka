@@ -19,6 +19,8 @@ const Schema = "mcpshka.distributed-ci/v1"
 
 var ErrDispatchUnknown = errors.New("CI dispatch outcome unknown; reconcile receipt")
 var ErrEvidence = errors.New("untrusted distributed evidence rejected")
+var ErrObserverPagination = errors.New("CI pagination exceeds budget")
+var ErrObserverTimeout = errors.New("CI observation timed out")
 
 var Sites = []string{"github", "gitverse", "moshub", "sourcecraft"}
 

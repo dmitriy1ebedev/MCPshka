@@ -33,7 +33,7 @@ var Drift = projectdrift.ForScope
 
 // Input is the project_context tool input.
 type Input struct {
-	Detail             bool   `json:"detail,omitempty" jsonschema:"Include full project evidence. Defaults to true for MCPshka only."`
+	Detail             bool   `json:"detail,omitempty" jsonschema:"Include full project evidence instead of the compact handoff."`
 	ExpectedBranch     string `json:"expected_branch,omitempty"`
 	Path               string `json:"path"`
 	ExpectedRoadmapSHA string `json:"expected_roadmap_sha256,omitempty"`
@@ -106,8 +106,15 @@ func (out Context) MarshalJSON() ([]byte, error) {
 		if len(out.Linked) != 0 {
 			record["linked_worktrees"] = out.Linked
 		}
+		if out.DeploymentPending || out.DeploymentReconciliation.ReconciliationRequired {
+			record["deployment_pending"] = out.DeploymentPending
+			record["deployment_reconciliation"] = out.DeploymentReconciliation
+		}
 		if len(out.Warnings) != 0 {
-			record["warnings"], record["next_actions"] = out.Warnings, out.NextActions
+			record["warnings"] = out.Warnings
+		}
+		if len(out.NextActions) != 0 {
+			record["next_actions"] = out.NextActions
 		}
 		return json.Marshal(record)
 	}
@@ -219,12 +226,17 @@ func Build(ctx context.Context, m *jobs.Manager, in Input, issueStore *issues.St
 		testPass = j.State == jobs.Done && j.ExitCode != nil && *j.ExitCode == 0
 	}
 	out.SourceChain = projectdrift.SourceChain(ctx, m.Database(), out.Root, out.Revision, testJob, testPass, out.CapturedAt)
-	if !in.Detail && project.ModulePath(out.Root) != "mcpshka" {
+	if !in.Detail {
+		if project.ModulePath(out.Root) == "mcpshka" {
+			reconciliation, reconcileErr := deploy.New(p, filepath.Join(state, "deploys")).Reconcile()
+			ApplyDeploymentReconciliation(&out, reconciliation, reconcileErr)
+		}
 		branch, err := projectinsights.CheckBranch(out.Git.Branch, in.ExpectedBranch, "", "")
 		if err != nil {
 			return out, err
 		}
 		if branch.State == "MISMATCH" {
+			out.Warnings = append(out.Warnings, "branch_mismatch")
 			out.Next = &failure.Action{Tool: "git_status", Arguments: map[string]any{"path": out.Root}}
 		}
 		if in.ExpectedRoadmapSHA != "" {

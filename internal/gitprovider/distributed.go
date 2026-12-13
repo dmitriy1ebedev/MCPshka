@@ -135,6 +135,10 @@ func (c *Client) ciDo(ctx context.Context, method, path string, payload any, fir
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	res, e := c.http.Do(req)
 	if e != nil {
+		var timeout interface{ Timeout() bool }
+		if errors.As(e, &timeout) && timeout.Timeout() {
+			return nil, distributedci.ErrObserverTimeout
+		}
 		return nil, errors.New("CI API unavailable")
 	}
 	defer res.Body.Close()
@@ -158,7 +162,7 @@ func (c *Client) ciDo(ctx context.Context, method, path string, payload any, fir
 		return nil, &HTTPError{Status: res.StatusCode, Action: "CI " + method}
 	}
 	if !firstPage && (res.Header.Get("X-Next-Page") != "" || strings.Contains(res.Header.Get("Link"), "rel=\"next\"")) {
-		return nil, errors.New("CI pagination exceeds budget")
+		return nil, distributedci.ErrObserverPagination
 	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
 	if e != nil || len(b) > 4<<20 {

@@ -76,6 +76,10 @@ func ParseOwnerArtifactProvision(raw []byte) (OwnerArtifactProvision, error) {
 // is disabled. Only the canonical, root-owned, non-writable configuration is
 // accepted; callers may not choose an alternate path.
 func LoadOwnerArtifactProvision() (OwnerArtifactProvision, bool, error) {
+	return loadOwnerArtifactProvisionPinned("")
+}
+
+func loadOwnerArtifactProvisionPinned(expectedSHA string) (OwnerArtifactProvision, bool, error) {
 	var c OwnerArtifactProvision
 	parent := filepath.Dir(OwnerArtifactProvisionPath)
 	real, err := filepath.EvalSymlinks(parent)
@@ -118,6 +122,9 @@ func LoadOwnerArtifactProvision() (OwnerArtifactProvision, bool, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, maxOwnerArtifactProvision+1))
 	if err != nil {
 		return c, false, err
+	}
+	if expectedSHA != "" && serveSnapshotSHA(raw) != expectedSHA {
+		return c, false, errors.New("owner artifact manifest changed after approval")
 	}
 	c, err = ParseOwnerArtifactProvision(raw)
 	return c, err == nil, err

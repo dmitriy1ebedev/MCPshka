@@ -18,6 +18,7 @@ import (
 	"mcpshka/internal/agents"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/archreport"
+	"mcpshka/internal/artifacts"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
@@ -171,6 +172,32 @@ func main() {
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(result); err != nil {
 			log.Fatal(err)
+		}
+	case "owner-serve-bootstrap", "owner-serve-rollback":
+		if len(os.Args) != 4 {
+			log.Fatalf("usage: mcpshka %s <manifest-sha256> <baseline-sha256>", os.Args[1])
+		}
+		apply := artifacts.ApplyOwnerServeBootstrap
+		if os.Args[1] == "owner-serve-rollback" {
+			apply = artifacts.RollbackOwnerServeBootstrap
+		}
+		state, err := apply(ctx, os.Args[2], os.Args[3])
+		if err != nil {
+			log.Fatalf("%s: %v", state, err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]string{"state": state}); err != nil {
+			log.Fatal(err)
+		}
+	case "owner-serve-preflight":
+		if len(os.Args) != 3 {
+			log.Fatal("usage: mcpshka owner-serve-preflight <registered-tailnet-host:8448>")
+		}
+		result := ownerServePreflight(ctx, os.Args[2])
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		if result.State != "BASELINE_VALID" {
+			os.Exit(1)
 		}
 	case "verify-production":
 		result, err := verify.New(policy.Default()).Verify(ctx, "/root/repos/mcpshka", mcpserver.Version)
@@ -426,7 +453,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|owner-serve-preflight|owner-serve-bootstrap|owner-serve-rollback|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
 		os.Exit(2)
 	}
 }
