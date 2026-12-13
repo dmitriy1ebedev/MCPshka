@@ -2,8 +2,6 @@ package approvedtask
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +10,7 @@ import (
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"net"
 	"net/http"
@@ -166,13 +165,12 @@ func Register(add func(tooldef.Def), owner func(context.Context) (string, error)
 		if in.IdempotencyKey == "" {
 			return nil, rootbroker.ApprovedResult{}, errors.New("idempotency_key required")
 		}
-		sum := sha256.Sum256([]byte("approved-task\x00" + in.IdempotencyKey))
 		resolved, err := ResolveArtifacts(in.ApprovedPlan)
 		if err != nil {
 			return nil, rootbroker.ApprovedResult{}, err
 		}
 		plan, _ := json.Marshal(resolved)
-		id := hex.EncodeToString(sum[:16])
+		id := toolcontract.ApprovedTaskID(in.IdempotencyKey)
 		out, err := Call(ctx, "prepare", id, string(plan))
 		if err != nil || in.AdminSessionID == "" || out.State != "AWAITING_FACE_ID" || out.ApprovalState == "authorized" {
 			return nil, out, err
