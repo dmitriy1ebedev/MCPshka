@@ -297,6 +297,9 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 		return ClassPrivileged
 
 	case "git":
+		for len(args) > 0 && args[0] == "--no-optional-locks" {
+			args = args[1:]
+		}
 		if len(args) > 0 {
 			switch args[0] {
 			case "status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree",

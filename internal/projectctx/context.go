@@ -99,7 +99,6 @@ func (out Context) MarshalJSON() ([]byte, error) {
 			"git": out.Git, "lease": out.Lease, "jobs": out.Jobs,
 			"last_step": out.LastStep, "next": out.Next,
 			"revision": out.Revision, "source_chain": out.SourceChain,
-			"root": out.Root, "trust": out.Trust, "captured_at": out.CapturedAt,
 		}
 		if out.Worktree != nil {
 			record["worktree"] = out.Worktree

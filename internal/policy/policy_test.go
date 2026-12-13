@@ -168,6 +168,8 @@ func TestDefaultCommandClassesAndEnforcement(t *testing.T) {
 	}{
 		{name: "ls", command: "ls", class: ClassReadOnly, allowed: true},
 		{name: "git status", command: "git", args: []string{"status", "--short"}, class: ClassReadOnly, allowed: true},
+		{name: "git status without optional locks", command: "git", args: []string{"--no-optional-locks", "status", "--short"}, class: ClassReadOnly, allowed: true},
+		{name: "git reset without optional locks", command: "git", args: []string{"--no-optional-locks", "reset", "--hard", "HEAD"}, class: ClassDestructive, allowed: false},
 		{name: "git commit", command: "git", args: []string{"commit", "-m", "x"}, class: ClassMutating, allowed: true},
 		{name: "git hard reset", command: "git", args: []string{"reset", "--hard", "HEAD"}, class: ClassDestructive, allowed: false},
 		{name: "rm", command: "/bin/rm", args: []string{"-rf", "x"}, class: ClassDestructive, allowed: false},
