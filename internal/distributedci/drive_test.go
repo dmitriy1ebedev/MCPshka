@@ -13,10 +13,12 @@ type fakeSite struct {
 	state      string
 	tamper     bool
 	observeErr error
+	reserved   map[int]bool
 	starts     int
 }
 
 func (f *fakeSite) Name() string { return f.name }
+func (f *fakeSite) HasDispatchReservation(_ Plan, n int) bool { return f.reserved[n] }
 func (f *fakeSite) Probe(context.Context) error {
 	if f.down {
 		return errors.New("offline")
@@ -67,10 +69,11 @@ func TestReleaseObserverIncompleteDoesNotRedispatch(t *testing.T) {
 	p := fixture(t)
 	p.Digest = p.Commit
 	for _, e := range []error{ErrObserverPagination, ErrObserverTimeout} {
-		a := &fakeSite{name: "github", observeErr: e}
+		a := &fakeSite{name: "github", observeErr: e, reserved: map[int]bool{0: true}}
 		b := &fakeSite{name: "moshub"}
 		r := Drive(context.Background(), p, []Provider{a, b}, time.Now(), true)
-		if r.State != "HOLD" || r.Code == "" || len(r.Shards) != len(p.Shards) || b.starts != 0 {
+		if r.State != "HOLD" || r.Code == "" || len(r.Shards) != len(p.Shards) ||
+			r.Shards[0].State != "UNKNOWN" || b.starts != len(p.Shards)-1 {
 			t.Fatal(r)
 		}
 	}

@@ -54,6 +54,15 @@ func (p *CIProvider) runningShardLimit() time.Duration {
 	return 50 * time.Minute
 }
 
+func (p *CIProvider) shardJournal(plan distributedci.Plan, n int) string {
+	return filepath.Join(p.journalDir(plan.Commit), p.Name()+"-"+strconv.Itoa(n))
+}
+
+func (p *CIProvider) HasDispatchReservation(plan distributedci.Plan, n int) bool {
+	_, err := os.Lstat(p.shardJournal(plan, n))
+	return !os.IsNotExist(err)
+}
+
 func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int) (distributedci.Observation, bool, error) {
 	if !p.loaded {
 		p.loaded = true
@@ -68,7 +77,7 @@ func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int
 		return distributedci.Observation{}, false, p.loadErr
 	}
 	o, ok := p.cache[n]
-	journal := filepath.Join(p.journalDir(plan.Commit), p.Name()+"-"+strconv.Itoa(n))
+	journal := p.shardJournal(plan, n)
 	if ok {
 		if o.State == "RUNNING" || o.State == "QUEUED" {
 			if b, e := os.ReadFile(journal); e == nil {

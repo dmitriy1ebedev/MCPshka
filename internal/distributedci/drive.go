@@ -17,6 +17,12 @@ type Provider interface {
 	Start(context.Context, Plan, int) error
 }
 
+// DispatchJournal distinguishes an unavailable observer for an unattempted
+// shard from one that may already have a run for this candidate.
+type DispatchJournal interface {
+	HasDispatchReservation(Plan, int) bool
+}
+
 // StuckReporter is told once a shard of a site is stuck or broken by its
 // environment: it cancels that run there and quarantines the site.
 type StuckReporter interface {
@@ -30,7 +36,7 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 	release := p.Digest != ""
 	available := map[string]Provider{}
 	observed := map[string]map[int]Observation{}
-	observeHold := ""
+	observeHolds := map[int]string{}
 	for _, site := range providers {
 		if err := site.Probe(ctx); err == nil {
 			available[site.Name()] = site
@@ -45,21 +51,27 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 					r.State = "HOLD"
 					return r
 				}
-				if available[site.Name()] != nil {
-					code := "CI_OBSERVE_FAILED"
-					switch {
-					case errors.Is(e, ErrObserverPagination):
-						code = "CI_OBSERVE_PAGINATION"
-					case errors.Is(e, ErrObserverTimeout), errors.Is(e, context.DeadlineExceeded):
-						code = "CI_OBSERVE_TIMEOUT"
-					}
-					if release && code != "CI_OBSERVE_FAILED" {
-						observeHold = code
-					}
-					r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: code, Detail: probeDetail(e)})
+				code := "CI_OBSERVE_FAILED"
+				switch {
+				case errors.Is(e, ErrObserverPagination):
+					code = "CI_OBSERVE_PAGINATION"
+				case errors.Is(e, ErrObserverTimeout), errors.Is(e, context.DeadlineExceeded):
+					code = "CI_OBSERVE_TIMEOUT"
 				}
-				delete(available, site.Name())
-				break
+				if release {
+					journal, ok := site.(DispatchJournal)
+					if !ok || journal.HasDispatchReservation(p, n) {
+						observeHolds[n] = code
+					}
+				}
+				if available[site.Name()] != nil {
+					r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: code, Detail: probeDetail(e)})
+					delete(available, site.Name())
+				}
+				if !release {
+					break
+				}
+				continue
 			}
 			if !found {
 				continue
@@ -103,6 +115,11 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 				order = append(order, Sites[(n+int(rotation%uint64(len(Sites)))+k)%len(Sites)])
 			}
 		}
+		if code := observeHolds[n]; code != "" {
+			r.Code = code
+			r.Shards = append(r.Shards, Observation{Shard: n, State: "UNKNOWN"})
+			continue
+		}
 		var chosen *Observation
 		// Preserve any valid success across date rotation and infrastructure retry.
 		for _, site := range append(append([]string{}, Sites...), "runner") {
@@ -126,10 +143,6 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		if chosen != nil {
 			r.Shards = append(r.Shards, *chosen)
 			r.State = "RUNNING"
-			continue
-		}
-		if observeHold != "" {
-			r.Shards = append(r.Shards, Observation{Shard: n, State: "UNKNOWN"})
 			continue
 		}
 		selected := false
@@ -176,8 +189,8 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			r.State = "RUNNING"
 		}
 	}
-	if observeHold != "" {
-		r.State, r.Code = "HOLD", observeHold
+	if len(observeHolds) > 0 {
+		r.State = "HOLD"
 		r.NextSafeAction = "restore provider observation for this exact snapshot; do not redispatch"
 	}
 	if fallback && r.State == "PASS" {
