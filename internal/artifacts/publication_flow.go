@@ -11,16 +11,17 @@ import (
 	"time"
 )
 
-// PublishSelection describes a commit-pinned batch, not a filesystem or route
-// authorization. The owner and TailnetAudience are established server-side.
+// PublishSelection describes commit-pinned exports or manifest-approved import
+// IDs. The caller never supplies a filesystem path for an import or a route.
 type PublishSelection struct {
-	Repository   string   `json:"path"`
-	Commit       string   `json:"commit"`
-	Artifacts    []string `json:"artifacts"`
+	Repository   string   `json:"path,omitempty"`
+	Commit       string   `json:"commit,omitempty"`
+	Artifacts    []string `json:"artifacts,omitempty"`
+	ImportIDs    []string `json:"import_ids,omitempty"`
 	ZIPName      string   `json:"zip_name,omitempty"`
 	TTLSeconds   int64    `json:"ttl_seconds,omitempty"`
 	AdminSession string   `json:"admin_session_id"`
-	LeaseToken   string   `json:"lease_token"`
+	LeaseToken   string   `json:"lease_token,omitempty"`
 	Key          string   `json:"idempotency_key"`
 }
 type PublicationGrant struct {
@@ -29,10 +30,10 @@ type PublicationGrant struct {
 	Files           []PublicationInput
 }
 
-// AuthorizePublication must validate scoped Face ID, the caller's own writer
-// lease, the registered project and its immutable exports before invoking
-// stage synchronously, with the project guard still held. It supplies both
-// identities from the server's trusted owner mapping.
+// AuthorizePublication checks owner Face ID and either the protected import
+// manifest or the project's writer lease and immutable exports. It stages
+// synchronously, with the project guard held when applicable, using trusted
+// server-side identities.
 type AuthorizePublication func(ctx context.Context, in PublishSelection, stage func(PublicationGrant) error) error
 type OwnerDelivery struct {
 	store     *PublicationStore
@@ -57,7 +58,22 @@ func NewOwnerDelivery(s *PublicationStore, v *PublicationVerifier, a AuthorizePu
 	return &OwnerDelivery{store: s, verifier: v, authorize: a, probeSlot: make(chan struct{}, 1)}, nil
 }
 func (d *OwnerDelivery) Publish(ctx context.Context, in PublishSelection) (OwnerDeliveryResult, error) {
-	if !filepath.IsAbs(in.Repository) || filepath.Clean(in.Repository) != in.Repository || in.Repository == "/" || !publicationCommit.MatchString(in.Commit) || !validPublicationIdentity(in.AdminSession) || !validPublicationIdentity(in.LeaseToken) || !validPublicationIdentity(in.Key) || len(in.Artifacts) < 1 || len(in.Artifacts) > maxPublicationFiles {
+	if !validPublicationIdentity(in.AdminSession) || !validPublicationIdentity(in.Key) {
+		return OwnerDeliveryResult{}, errors.New("publication requires Face ID and a retry key")
+	}
+	importing := len(in.ImportIDs) > 0
+	if importing {
+		if len(in.ImportIDs) > maxPublicationFiles || in.Repository != "" || in.Commit != "" || len(in.Artifacts) != 0 || in.LeaseToken != "" {
+			return OwnerDeliveryResult{}, errors.New("approved import cannot be mixed with a project publication")
+		}
+		seen := map[string]bool{}
+		for _, id := range in.ImportIDs {
+			if !publicationDigest.MatchString(id) || seen[id] {
+				return OwnerDeliveryResult{}, errors.New("invalid or duplicate approved import ID")
+			}
+			seen[id] = true
+		}
+	} else if !filepath.IsAbs(in.Repository) || filepath.Clean(in.Repository) != in.Repository || in.Repository == "/" || !publicationCommit.MatchString(in.Commit) || !validPublicationIdentity(in.LeaseToken) || len(in.Artifacts) < 1 || len(in.Artifacts) > maxPublicationFiles {
 		return OwnerDeliveryResult{}, errors.New("not a commit-pinned project publication request")
 	}
 	if in.TTLSeconds == 0 {
@@ -77,11 +93,16 @@ func (d *OwnerDelivery) Publish(ctx context.Context, in PublishSelection) (Owner
 		Repository, Commit string
 		Artifacts          []string
 	}{in.Repository, in.Commit, in.Artifacts})
+	count := len(in.Artifacts)
+	if importing {
+		refs, _ = json.Marshal(struct{ ApprovedImports []string }{in.ImportIDs})
+		count = len(in.ImportIDs)
+	}
 	var p Publication
 	var principal string
 	called := false
 	err := d.authorize(ctx, in, func(g PublicationGrant) error {
-		if called || len(g.Files) != len(in.Artifacts) {
+		if called || len(g.Files) != count {
 			return errors.New("publication grant does not match the batch")
 		}
 		called = true

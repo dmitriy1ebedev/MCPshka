@@ -21,13 +21,14 @@ const (
 )
 
 type OwnerArtifactProvision struct {
-	Origin               string `json:"origin"`
-	Principal            string `json:"principal"`
-	Audience             string `json:"audience"`
-	StoreDir             string `json:"store_dir"`
-	SocketDir            string `json:"socket_dir"`
-	TailscaleVersion     string `json:"tailscale_version"`
-	PrivateServeAttested bool   `json:"private_serve_attested"`
+	Origin               string                         `json:"origin"`
+	Principal            string                         `json:"principal"`
+	Audience             string                         `json:"audience"`
+	StoreDir             string                         `json:"store_dir"`
+	SocketDir            string                         `json:"socket_dir"`
+	TailscaleVersion     string                         `json:"tailscale_version"`
+	PrivateServeAttested bool                           `json:"private_serve_attested"`
+	ApprovedImports      map[string]OwnerArtifactImport `json:"approved_imports,omitempty"`
 }
 
 var ownerTailscaleVersion = regexp.MustCompile("^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$")
@@ -61,6 +62,9 @@ func ParseOwnerArtifactProvision(raw []byte) (OwnerArtifactProvision, error) {
 	patch, _ := strconv.Atoi(parts[2])
 	if major < 1 || (major == 1 && (minor < 104 || minor == 104 && patch < 4)) {
 		return c, errors.New("Tailscale version lacks private socket security fixes")
+	}
+	if err := validateOwnerArtifactImports(c.ApprovedImports); err != nil {
+		return OwnerArtifactProvision{}, err
 	}
 	if _, err := NewPublicationVerifier(c.Origin); err != nil {
 		return c, err
