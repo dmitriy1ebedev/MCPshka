@@ -18,6 +18,7 @@ import (
 	"mcpshka/internal/agents"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/archreport"
+	"mcpshka/internal/artifacts"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
@@ -170,6 +171,17 @@ func main() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
+	case "owner-serve-bootstrap":
+		if len(os.Args) != 4 {
+			log.Fatal("usage: mcpshka owner-serve-bootstrap <manifest-sha256> <baseline-sha256>")
+		}
+		state, err := artifacts.ApplyOwnerServeBootstrap(ctx, os.Args[2], os.Args[3])
+		if err != nil {
+			log.Fatalf("%s: %v", state, err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]string{"state": state}); err != nil {
 			log.Fatal(err)
 		}
 	case "owner-serve-preflight":
@@ -437,7 +449,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|owner-serve-preflight|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|owner-serve-preflight|owner-serve-bootstrap|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
 		os.Exit(2)
 	}
 }
