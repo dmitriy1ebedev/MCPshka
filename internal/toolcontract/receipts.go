@@ -167,7 +167,9 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 	}
 	out["before"] = receipt.Before
 	out["after"] = receipt.After
-	if opts.Observe != nil && (len(in.Input) > 0 || jobOutcomeTool(in.Tool) && (handles["id"] != nil || handles["job_id"] != nil)) {
+	if in.Tool == "approved_task_prepare" && status.State == idempotency.Pending {
+		observePendingApprovedPrepare(ctx, in.Key, opts, out)
+	} else if opts.Observe != nil && (len(in.Input) > 0 || jobOutcomeTool(in.Tool) && (handles["id"] != nil || handles["job_id"] != nil)) {
 		evidence, e := opts.Observe(ctx, receipt.Output)
 		out["live"] = evidence
 		if e != nil {
