@@ -17,3 +17,20 @@ func TestControllerUnitDoesNotRunInsideProtectedRepository(t *testing.T) {
 		t.Fatal("mcpshka.service must use WorkingDirectory=/root/repos, outside any project")
 	}
 }
+
+func TestControllerUnitKeepsOwnerArtifactSocketPrivate(t *testing.T) {
+	raw, err := os.ReadFile("../../packaging/systemd/mcpshka.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, directive := range []string{
+		"User=mcpshka",
+		"ProtectSystem=strict",
+		"RuntimeDirectory=mcpshka/owner-artifacts",
+		"RuntimeDirectoryMode=0700",
+	} {
+		if !strings.Contains(string(raw), "\n"+directive+"\n") {
+			t.Errorf("missing required private listener directive %q", directive)
+		}
+	}
+}
