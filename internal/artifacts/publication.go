@@ -477,6 +477,12 @@ func (s *PublicationStore) reapLocked(verify bool) (records int, used int64, err
 // audience must come from trusted ingress context, never a request header
 // supplied by a caller or a public reverse-proxy connection.
 func (s *PublicationStore) DownloadHandler(identity func(*http.Request) (string, bool)) http.Handler {
+	return s.downloadHandler(identity, publicationDownloadPrefix)
+}
+
+// Serve strips the registered mount before forwarding to the Unix socket.
+// Select exactly one path convention per listener, never a fallback.
+func (s *PublicationStore) downloadHandler(identity func(*http.Request) (string, bool), prefix string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -490,7 +496,11 @@ func (s *PublicationStore) DownloadHandler(identity func(*http.Request) (string,
 			http.NotFound(w, r)
 			return
 		}
-		route, ok := strings.CutPrefix(r.URL.Path, publicationDownloadPrefix)
+		if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			http.NotFound(w, r)
+			return
+		}
+		route, ok := strings.CutPrefix(r.URL.Path, prefix)
 		id, index, split := strings.Cut(route, "/")
 		n, err := strconv.Atoi(index)
 		if !ok || !split || err != nil || n < 0 || n >= maxPublicationFiles || index != strconv.Itoa(n) {
