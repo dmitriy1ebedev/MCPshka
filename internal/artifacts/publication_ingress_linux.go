@@ -32,7 +32,12 @@ func ownerIngressRootPeer(c net.Conn) bool {
 func ownerIngressIdentity(host, audience string) func(*http.Request) (string, bool) {
 	return func(r *http.Request) (string, bool) {
 		trusted, _ := r.Context().Value(ownerIngressPeerKey{}).(bool)
-		if !trusted || !strings.EqualFold(r.Host, host) {
+		// Serve uses localhost for Unix upstreams and overwrites the
+		// forwarded host and protocol. Never trust these on another peer.
+		hosts := r.Header.Values("X-Forwarded-Host")
+		protos := r.Header.Values("X-Forwarded-Proto")
+		if !trusted || r.Host != "localhost" || len(hosts) != 1 || !strings.EqualFold(hosts[0], host) ||
+			len(protos) != 1 || protos[0] != "https" || len(r.Header.Values("Tailscale-Funnel-Request")) != 0 {
 			return "", false
 		}
 		value := r.Header.Values("Tailscale-User-Login")
@@ -78,7 +83,7 @@ func NewOwnerArtifactListener(store *PublicationStore, verifier *PublicationVeri
 		return nil, nil, err
 	}
 	srv := &http.Server{
-		Handler:           store.DownloadHandler(ownerIngressIdentity(verifier.origin.Host, audience)),
+		Handler:           store.downloadHandler(ownerIngressIdentity(verifier.origin.Host, audience), "/"),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       20 * time.Second,
 		WriteTimeout:      8 * time.Minute,
