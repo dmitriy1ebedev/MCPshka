@@ -173,11 +173,15 @@ func main() {
 		if err := enc.Encode(result); err != nil {
 			log.Fatal(err)
 		}
-	case "owner-serve-bootstrap":
+	case "owner-serve-bootstrap", "owner-serve-rollback":
 		if len(os.Args) != 4 {
-			log.Fatal("usage: mcpshka owner-serve-bootstrap <manifest-sha256> <baseline-sha256>")
+			log.Fatalf("usage: mcpshka %s <manifest-sha256> <baseline-sha256>", os.Args[1])
 		}
-		state, err := artifacts.ApplyOwnerServeBootstrap(ctx, os.Args[2], os.Args[3])
+		apply := artifacts.ApplyOwnerServeBootstrap
+		if os.Args[1] == "owner-serve-rollback" {
+			apply = artifacts.RollbackOwnerServeBootstrap
+		}
+		state, err := apply(ctx, os.Args[2], os.Args[3])
 		if err != nil {
 			log.Fatalf("%s: %v", state, err)
 		}
@@ -449,7 +453,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|owner-serve-preflight|owner-serve-bootstrap|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|owner-serve-preflight|owner-serve-bootstrap|owner-serve-rollback|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
 		os.Exit(2)
 	}
 }

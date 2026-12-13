@@ -73,7 +73,7 @@ func serveSnapshotSHA(raw []byte) string {
 // apply performs at most one conditional write. The parent recipe must first
 // independently validate the owner/ACL, backend socket, manifest and Face ID,
 // then supply the exact approved baseline hash. No uncertain write is replayed.
-func (c ownerServeCAS) apply(ctx context.Context, host, baselineSHA string) (string, error) {
+func (c ownerServeCAS) apply(ctx context.Context, host, baselineSHA string, saveBaseline func([]byte) error) (string, error) {
 	before, etag, err := c.fetch(ctx)
 	if err != nil {
 		return "HOLD", err
@@ -85,6 +85,32 @@ func (c ownerServeCAS) apply(ctx context.Context, host, baselineSHA string) (str
 	if err != nil {
 		return "HOLD", err
 	}
+	if err := saveBaseline(before); err != nil {
+		return "HOLD", err
+	}
+	return c.write(ctx, etag, after, func(live []byte) error {
+		return VerifyOwnerServeRouteDelta(before, live, host)
+	})
+}
+
+func (c ownerServeCAS) rollback(ctx context.Context, host string, before []byte) (string, error) {
+	live, etag, err := c.fetch(ctx)
+	if err != nil {
+		return "HOLD", err
+	}
+	if bytes.Equal(before, live) {
+		return "OBSERVED", nil
+	}
+	restored, err := PlanOwnerServeRollback(before, live, host)
+	if err != nil {
+		return "HOLD", err
+	}
+	return c.write(ctx, etag, restored, func(current []byte) error {
+		return VerifyOwnerServeRouteDelta(current, live, host)
+	})
+}
+
+func (c ownerServeCAS) write(ctx context.Context, etag string, after []byte, verify func([]byte) error) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ownerServeAPI, bytes.NewReader(after))
 	if err != nil {
 		return "HOLD", err
@@ -98,12 +124,12 @@ func (c ownerServeCAS) apply(ctx context.Context, host, baselineSHA string) (str
 	if res != nil {
 		res.Body.Close()
 		if res.StatusCode == http.StatusPreconditionFailed {
-			return "HOLD", errors.New("owner Serve revision changed during apply; no write")
+			return "HOLD", errors.New("owner Serve revision changed during conditional write; no write")
 		}
 	}
 	live, _, err := c.fetch(ctx)
-	if err != nil || VerifyOwnerServeRouteDelta(before, live, host) != nil {
-		return "UNKNOWN", errors.New("owner Serve apply outcome not verified; do not retry")
+	if err != nil || verify(live) != nil {
+		return "UNKNOWN", errors.New("owner Serve write outcome not verified; do not retry")
 	}
 	if writeErr != nil || res == nil || res.StatusCode != http.StatusOK {
 		return "OBSERVED", nil

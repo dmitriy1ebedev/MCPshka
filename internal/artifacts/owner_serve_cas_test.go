@@ -54,7 +54,56 @@ func TestOwnerServeConditionalApply(t *testing.T) {
 				}
 				return &http.Response{StatusCode: test.postStatus, Header: h, Body: io.NopCloser(strings.NewReader(""))}, nil
 			})}}
-			state, err := c.apply(context.Background(), host, test.baselineSHA)
+			saved := false
+			state, err := c.apply(context.Background(), host, test.baselineSHA, func(raw []byte) error {
+				saved = string(raw) == before
+				return nil
+			})
+			if saved != (test.posts > 0) {
+				t.Fatal("baseline reservation did not match write admission")
+			}
+			if state != test.want || posts != test.posts {
+				t.Fatalf("state=%s posts=%d err=%v", state, posts, err)
+			}
+		})
+	}
+}
+
+func TestOwnerServeConditionalRollback(t *testing.T) {
+	const host = "appliance.example.ts.net:8448"
+	const before = `{"Web":{"appliance.example.ts.net:8448":{"Handlers":{"/existing":{"Path":"/srv/existing"}}}}}`
+	configured, err := PlanOwnerServeRoute([]byte(before), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, live, want string
+		posts, response  int
+	}{
+		{"restored", string(configured), "APPLIED", 1, 200},
+		{"already restored", before, "OBSERVED", 0, 0},
+		{"unrelated drift", strings.Replace(string(configured), "/srv/existing", "/srv/other", 1), "HOLD", 0, 0},
+		{"revision conflict", string(configured), "HOLD", 1, 412},
+		{"not verified", string(configured), "UNKNOWN", 1, 500},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			live, posts := test.live, 0
+			c := ownerServeCAS{http: &http.Client{Transport: ownerServeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				h := http.Header{"Etag": []string{"stable"}}
+				if req.Method == http.MethodGet {
+					return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(live))}, nil
+				}
+				posts++
+				body, err := io.ReadAll(req.Body)
+				if err != nil || string(body) != before || req.Header.Get("If-Match") != "stable" || req.GetBody != nil {
+					t.Fatal("rollback is not pinned to the baseline and live revision")
+				}
+				if test.response == 200 {
+					live = string(body)
+				}
+				return &http.Response{StatusCode: test.response, Body: io.NopCloser(strings.NewReader(""))}, nil
+			})}}
+			state, err := c.rollback(context.Background(), host, []byte(before))
 			if state != test.want || posts != test.posts {
 				t.Fatalf("state=%s posts=%d err=%v", state, posts, err)
 			}
