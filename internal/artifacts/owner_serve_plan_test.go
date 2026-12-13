@@ -6,8 +6,8 @@ import (
 )
 
 func TestOwnerServeRouteDelta(t *testing.T) {
-	const host = "pristavka.example.ts.net:8448"
-	const before = `{"Web":{"pristavka.example.ts.net:8448":{"Handlers":{"/ug2":{"Path":"/srv/ug2"}}}},"AllowFunnel":{"unrelated.example.ts.net:443":true}}`
+	const host = "appliance.example.ts.net:8448"
+	const before = `{"Web":{"appliance.example.ts.net:8448":{"Handlers":{"/existing-downloads":{"Path":"/srv/existing-downloads"}}}},"AllowFunnel":{"unrelated.example.ts.net:443":true}}`
 	var after map[string]any
 	if err := json.Unmarshal([]byte(before), &after); err != nil {
 		t.Fatal(err)
@@ -18,7 +18,7 @@ func TestOwnerServeRouteDelta(t *testing.T) {
 	if err := VerifyOwnerServeRouteDelta([]byte(before), serialized, host); err != nil {
 		t.Fatal(err)
 	}
-	delete(h, "/ug2")
+	delete(h, "/existing-downloads")
 	serialized, _ = json.Marshal(after)
 	if VerifyOwnerServeRouteDelta([]byte(before), serialized, host) == nil {
 		t.Fatal("accepted removal of an existing mount")
