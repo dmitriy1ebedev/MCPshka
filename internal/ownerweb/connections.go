@@ -94,6 +94,8 @@ func (p *connPortal) lane() *lanelink.Link {
 func connPath(rel string) string { return filepath.Join(connStateDir, rel) }
 
 type connPortal struct {
+	downloads http.Handler
+
 	mu       sync.Mutex
 	sessions map[string]connSession // sha256(cookie) → session
 	logins   map[string]connLogin   // grant id → pending login
@@ -269,6 +271,8 @@ func (p *connPortal) route(w http.ResponseWriter, r *http.Request) {
 		p.containersPage(w, r)
 	case path == "/connections/resources":
 		p.resourcesPage(w, r)
+	case strings.HasPrefix(path, "/connections/owner-artifacts/"):
+		p.download(w, r)
 	case path == "/connections/code":
 		p.codePage(w, r)
 	case path == "/connections/ide":

@@ -23,12 +23,7 @@ a{color:var(--acc)}.msg{font-size:13px;margin-top:6px;overflow-wrap:anywhere}.co
 <p id="status"></p><section id="face-id" class="card" hidden><div class="t">Окно Face ID</div><div class="meta" id="face-id-window" aria-live="polite"></div><div class="acts"><button id="renew" disabled>Продлить</button><button class="sec" id="close-window" disabled>Закрыть</button><button class="sec" id="refresh-window">Обновить</button></div><div class="meta" id="face-id-pending"></div></section><div id="list" hidden></div>
 <div class="acts" id="tail" hidden><button class="sec" id="logout">Выйти</button></div>
 </main><script>
-const $=id=>document.getElementById(id);const status=$('status');
-const b64bytes=x=>{const s=x.replace(/-/g,'+').replace(/_/g,'/');const a=atob(s+'='.repeat((4-s.length%4)%4));return Uint8Array.from(a,c=>c.charCodeAt(0));};
-const bytesb64=x=>{const b=new Uint8Array(x);let s='';for(const v of b)s+=String.fromCharCode(v);return btoa(s).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');};
-const getOptions=o=>{const p=structuredClone(o.publicKey||o);p.challenge=b64bytes(p.challenge);for(const x of (p.allowCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
-const serialize=c=>({id:c.id,rawId:bytesb64(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment,clientExtensionResults:c.getClientExtensionResults(),response:Object.fromEntries(['clientDataJSON','authenticatorData','signature','userHandle'].filter(k=>c.response[k]).map(k=>[k,bytesb64(c.response[k])]))});
-async function call(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});let d={};try{d=await r.json();}catch(e){}if(!r.ok){const e=Error(d.error||('HTTP '+r.status));e.status=r.status;throw e;}return d;}
+` + connectionLoginJS + `
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 const LABEL={connected:'подключено',invalid:'токен отклонён',saved:'сохранён, не проверен',missing:'не подключено',unknown:'проверьте вход',planned:'скоро',pending:'ждёт подтверждения в Lane',offline:'нет связи',paused:'на паузе',off:'выключено',ask:'ждёт разрешения',add:'новый узел',pin:'ключ хоста не закреплён'};
 function checkLine(c){if(!c)return '';const p=[];if(c.account)p.push('аккаунт '+c.account);if(c.scopes)p.push('права: '+c.scopes);if(c.expires)p.push('до '+c.expires);if(c.detail)p.push(c.detail);return p.join(' · ');}
@@ -109,7 +104,15 @@ async function loadFaceID(){
 $('refresh-window').onclick=loadFaceID;
 $('renew').onclick=async()=>{const b=$('renew');b.disabled=true;try{const r=await call('/connections/api/renew-face-id',{});location.assign(approvalURL(r.approval_url));}catch(x){status.textContent=x.message;if(x.status===401)relogin();b.disabled=false;}};
 $('close-window').onclick=async()=>{const b=$('close-window');b.disabled=true;try{await call('/connections/api/close-face-id',{id:faceIDWindow});await loadFaceID();}catch(x){status.textContent=x.message;if(x.status===401)relogin();else await loadFaceID();}};
-$('login').onclick=async()=>{const b=$('login');b.disabled=true;status.textContent='Жду Face ID…';try{const s=await call('/connections/login',{});const c=await navigator.credentials.get(getOptions(s.options));await call('/approval/'+s.id+'/finish',{credential:serialize(c)});await call('/connections/session',{});await load();}catch(x){status.textContent=String(x.message||x);}b.disabled=false;};
+
 $('logout').onclick=async()=>{try{await call('/connections/logout',{});}catch(e){}relogin();status.textContent='Вы вышли.';};
 load().catch(e=>{if(e.status!==401)status.textContent=e.message;});
 </script></body></html>`
+
+const connectionLoginJS = `const $=id=>document.getElementById(id);const status=$('status');
+const b64bytes=x=>{const s=x.replace(/-/g,'+').replace(/_/g,'/');const a=atob(s+'='.repeat((4-s.length%4)%4));return Uint8Array.from(a,c=>c.charCodeAt(0));};
+const bytesb64=x=>{const b=new Uint8Array(x);let s='';for(const v of b)s+=String.fromCharCode(v);return btoa(s).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');};
+const getOptions=o=>{const p=structuredClone(o.publicKey||o);p.challenge=b64bytes(p.challenge);for(const x of (p.allowCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
+const serialize=c=>({id:c.id,rawId:bytesb64(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment,clientExtensionResults:c.getClientExtensionResults(),response:Object.fromEntries(['clientDataJSON','authenticatorData','signature','userHandle'].filter(k=>c.response[k]).map(k=>[k,bytesb64(c.response[k])]))});
+async function call(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});let d={};try{d=await r.json();}catch(e){}if(!r.ok){const e=Error(d.error||('HTTP '+r.status));e.status=r.status;throw e;}return d;}
+$('login').onclick=async()=>{const b=$('login');b.disabled=true;status.textContent='Жду Face ID…';try{const s=await call('/connections/login',{});const c=await navigator.credentials.get(getOptions(s.options));await call('/approval/'+s.id+'/finish',{credential:serialize(c)});await call('/connections/session',{});await load();}catch(x){status.textContent=String(x.message||x);}b.disabled=false;};`

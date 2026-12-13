@@ -27,6 +27,14 @@ type Runtime struct {
 	ready    atomic.Bool
 }
 
+// PortalHandler serves only the configured owner's audience. The caller must
+// authenticate the owner via the passkey portal before each request.
+func (a *Runtime) PortalHandler() http.Handler {
+	return a.store.DownloadHandler(func(*http.Request) (string, bool) {
+		return a.config.Audience, a.ready.Load()
+	})
+}
+
 type ownerPublicationStatusInput struct {
 	OperationID string `json:"operation_id,omitempty"`
 	Key         string `json:"idempotency_key,omitempty"`
