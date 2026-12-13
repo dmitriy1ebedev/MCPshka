@@ -127,3 +127,36 @@ func VerifyOwnerServeRouteDelta(before, after []byte, host string) error {
 	}
 	return nil
 }
+
+
+// PlanOwnerServeRoute produces the exact single-mount update without applying
+// it. A caller must bind the original daemon ETag and both snapshots to its
+// approved operation. It must not use this snapshot with an unconditional set.
+func PlanOwnerServeRoute(before []byte, host string) ([]byte, error) {
+	if err := ValidateOwnerServeBaseline(before, host); err != nil {
+		return nil, err
+	}
+	config, mounts, err := decodeOwnerServe(before, host)
+	if err != nil {
+		return nil, err
+	}
+	mounts[ownerServeMount] = map[string]any{"Proxy": ownerServeBackend}
+	after, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifyOwnerServeRouteDelta(before, after, host); err != nil {
+		return nil, err
+	}
+	return after, nil
+}
+
+// PlanOwnerServeRollback only proposes removing the exact applied mount if
+// the full live snapshot still matches the approved result. Drift requires
+// reconciliation; it must never be overwritten by restoring an old snapshot.
+func PlanOwnerServeRollback(before, live []byte, host string) ([]byte, error) {
+	if err := VerifyOwnerServeRouteDelta(before, live, host); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(before), nil
+}
