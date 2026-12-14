@@ -19,6 +19,13 @@ import (
 var Base = "/var/lib/mcpshka/distributed-artifacts"
 var sha = regexp.MustCompile(`^[a-f0-9]{40}$`)
 
+// Unavailability is distinguishable from a present but wrong artifact: only
+// these two states allow an admitted local H96 fallback (MCP-381).
+var (
+	ErrStoreUnavailable    = errors.New("CI artifact store unavailable")
+	ErrManifestUnavailable = errors.New("CI artifact manifest unavailable")
+)
+
 type Manifest struct {
 	Root      string                   `json:"root"`
 	Commit    string                   `json:"commit"`
@@ -126,11 +133,11 @@ func Resolve(root, commit, rel string) (string, string, error) {
 		return "", "", e
 	}
 	if real, e := filepath.EvalSymlinks(dir); e != nil || real != dir {
-		return "", "", errors.New("CI artifact store unavailable")
+		return "", "", ErrStoreUnavailable
 	}
 	info, e := os.Lstat(filepath.Join(dir, "manifest.json"))
 	if e != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
-		return "", "", errors.New("CI artifact manifest unavailable")
+		return "", "", ErrManifestUnavailable
 	}
 	raw, e := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	var m Manifest

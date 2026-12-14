@@ -26,6 +26,7 @@ type Input struct {
 	Commit         string `json:"commit" jsonschema:"Full 40-hex commit: on the project's main, checked out there, with passing CI."`
 	Version        string `json:"version" jsonschema:"Version being released, e.g. 1.6.0."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+	LocalArtifact  bool   `json:"local_artifact,omitempty" jsonschema:"Owner-requested H96 fallback (MCP-381): when the verified CI artifact of this commit is absent, install the sealed local ARM64 package export admitted for it by project_build local=true. Recipe pin, Face ID and rollback stay unchanged."`
 }
 
 type StatusInput struct {
@@ -34,8 +35,8 @@ type StatusInput struct {
 }
 
 const (
-	ApplyDescription  = "Release ANY project on the host from a commit to a verified install with one call, under the Face ID window: root runs the steps of the project's own recipe .mcpshka/release.json taken from that commit (schema mcpshka.release/v1: steps[{name, argv, root, timeout_seconds, expect, fail, retry_seconds, capture}], env, version_file, rollback, rollback_from — fixed argv, no shell, {commit} {version} {root} {name}, {artifact:repo-relative-path} from the verified package export of that commit, and captured values). The commit must be on main and checked out clean; a failing step at or after rollback_from runs rollback. A new or changed recipe answers RECIPE_NOT_APPROVED with the one Face ID plan that pins it. Adding a project = adding its recipe file, no MCPshka change. Returns STARTED; follow project_release_status."
-	StatusDescription = "Progress and result of a project_release: RUNNING with the current step, INSTALLED, FAILED, ROLLED_BACK, ROLLBACK_FAILED, RECIPE_NOT_APPROVED or REFUSED, each step's outcome with its output tail, and the worker unit state. Before a release it shows whether the project's recipe on main is approved. Read-only."
+	ApplyDescription  = "Release ANY project on the host from a commit to a verified install with one call, under the Face ID window: root runs the steps of the project's own recipe .mcpshka/release.json taken from that commit (schema mcpshka.release/v1: steps[{name, argv, root, timeout_seconds, expect, fail, retry_seconds, capture}], env, version_file, rollback, rollback_from — fixed argv, no shell, {commit} {version} {root} {name}, {artifact:repo-relative-path} from the verified package export of that commit, and captured values). The commit must be on main and checked out clean; a failing step at or after rollback_from runs rollback. An external-only CI project installs {artifact:out/distributed/...}: the verified CI artifact, or with local_artifact=true the sealed H96 export admitted by project_build local=true for this commit when no live CI provider exists. A new or changed recipe answers RECIPE_NOT_APPROVED with the one Face ID plan that pins it. Adding a project = adding its recipe file, no MCPshka change. Returns STARTED; follow project_release_status."
+	StatusDescription = "Progress and result of a project_release: RUNNING with the current step, INSTALLED, FAILED, ROLLED_BACK, ROLLBACK_FAILED, RECIPE_NOT_APPROVED or REFUSED, each step's outcome with its output tail, artifact_source (verified-ci or h96-admitted-local), and the worker unit state. Before a release it shows whether the project's recipe on main is approved. Read-only."
 )
 
 func project(path string) (string, error) {
@@ -56,20 +57,24 @@ func (in Input) BrokerArgs(owner string) ([]string, error) {
 	if !validHex(commit, 40) || !versionRe.MatchString(in.Version) {
 		return nil, errors.New("full 40-hex commit and a version like 1.6.0 are required")
 	}
-	return []string{"project-release", in.SessionID, owner, name, commit, in.Version}, nil
+	mode := "ci"
+	if in.LocalArtifact {
+		mode = "local"
+	}
+	return []string{"project-release", in.SessionID, owner, name, commit, in.Version, mode}, nil
 }
 
 // Start runs in the root broker after it has checked the Face ID window:
 // it only schedules the worker unit and returns.
 func Start(ctx context.Context, args []string) ([]byte, error) {
-	if len(args) != 6 || args[0] != "project-release" || !nameRe.MatchString(args[3]) || args[3] == "mcpshka" || !validHex(args[4], 40) || !versionRe.MatchString(args[5]) {
-		return nil, errors.New("project-release requires session, owner, project, 40-hex commit and version")
+	if len(args) != 7 || args[0] != "project-release" || !nameRe.MatchString(args[3]) || args[3] == "mcpshka" || !validHex(args[4], 40) || !versionRe.MatchString(args[5]) || (args[6] != "ci" && args[6] != "local") {
+		return nil, errors.New("project-release requires session, owner, project, 40-hex commit, version and ci|local artifact mode")
 	}
 	unit := Unit(args[3], args[5])
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
 		"--property=Type=oneshot", "--property=User=root", "--property=Group=root", "--property=UMask=0022",
 		"--property=RuntimeMaxSec=7500s", "--property=MemoryMax=2G", "--property=CPUQuota=200%", "--property=TasksMax=256",
-		"--property=Nice=10", Broker, "project-release-worker", args[3], args[4], args[5])
+		"--property=Nice=10", Broker, "project-release-worker", args[3], args[4], args[5], args[6])
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("project release not started (unit %s; a release of this version may be running): %.512s", unit, bytes.TrimSpace(out))
@@ -81,6 +86,10 @@ type worker struct {
 	root string
 	res  Result
 	git  func(ctx context.Context, a ...string) ([]byte, error)
+	// allowLocal admits the sealed local artifact the owner requested.
+	allowLocal   bool
+	artifactUsed bool
+	localUsed    bool
 	// run executes one command; tests replace it.
 	run   func(ctx context.Context, s Step, argv []string, env []string) ([]byte, error)
 	sleep func(time.Duration)
@@ -91,15 +100,20 @@ type worker struct {
 }
 
 // RunWorker runs as root in its own unit and always leaves a result file.
+// RunWorker executes one queued release unit. A unit started by the previous
+// binary carries only three arguments; it keeps the CI-only mode.
 func RunWorker(args []string) ([]byte, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("project release worker must run as root")
 	}
-	if len(args) != 3 || !nameRe.MatchString(args[0]) || args[0] == "mcpshka" || !validHex(args[1], 40) || !versionRe.MatchString(args[2]) {
+	if len(args) == 3 {
+		args = append(args, "ci")
+	}
+	if len(args) != 4 || !nameRe.MatchString(args[0]) || args[0] == "mcpshka" || !validHex(args[1], 40) || !versionRe.MatchString(args[2]) || (args[3] != "ci" && args[3] != "local") {
 		return nil, errors.New("project release worker arguments")
 	}
 	root := filepath.Join(ReposRoot, args[0])
-	w := &worker{root: root, res: Result{Project: args[0], Commit: args[1], Version: args[2], Unit: Unit(args[0], args[2]), State: "RUNNING"}, sleep: time.Sleep}
+	w := &worker{root: root, allowLocal: args[3] == "local", res: Result{Project: args[0], Commit: args[1], Version: args[2], Unit: Unit(args[0], args[2]), State: "RUNNING"}, sleep: time.Sleep}
 	w.git = func(ctx context.Context, a ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "/usr/bin/git", append([]string{"-c", "safe.directory=" + root, "-C", root}, a...)...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "HOME=/nonexistent"}
@@ -239,11 +253,24 @@ func (w *worker) step(ctx context.Context, s Step, vars map[string]string, env [
 	out := StepOutcome{Name: s.Name}
 	argv := make([]string, len(s.Argv))
 	for i, a := range s.Argv {
-		resolved, err := ExpandArtifacts(w.root, w.res.Commit, a)
+		resolved, source, err := ExpandArtifactsFrom(w.root, w.res.Commit, a, w.allowLocal)
 		if err != nil {
 			return out, err
 		}
+		if source != "" {
+			w.artifactUsed = true
+		}
+		if source == SourceLocal {
+			w.localUsed = true
+		}
 		argv[i] = expand(resolved, vars)
+	}
+	if w.artifactUsed {
+		w.res.ArtifactSource = SourceCI
+		if w.localUsed {
+			w.res.ArtifactSource = SourceLocal
+		}
+		w.save(w.res)
 	}
 	if strings.HasPrefix(argv[0], "./") {
 		argv[0] = filepath.Join(w.root, argv[0])
