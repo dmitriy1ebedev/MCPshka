@@ -9,6 +9,7 @@ import (
 	"mcpshka/internal/gitprovider"
 	"mcpshka/internal/opencore"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/projectci"
 	"mcpshka/internal/projectprofile"
 	"time"
 )
@@ -79,6 +80,11 @@ func distributedStatus(r distributedci.Report) map[string]any {
 // RunProject uses the same shard planner and provider evidence for opt-in
 // projects. H96 never runs missing project shards or builds.
 func RunProject(ctx context.Context, mode, commit, root string) ([]byte, int, error) {
+	canonical, err := projectci.CanonicalRoot(root)
+	if err != nil {
+		return nil, 2, err
+	}
+	root = canonical
 	if c := projectprofile.New(policy.Default()).CIFor(root); c == nil || c.Provider != "distributed" || !c.ExternalOnly {
 		return nil, 2, errors.New("project has no distributed CI profile")
 	}

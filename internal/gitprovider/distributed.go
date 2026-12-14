@@ -10,6 +10,7 @@ import (
 	"io"
 	"mcpshka/internal/distributedci"
 	"mcpshka/internal/opencore"
+	"mcpshka/internal/repopath"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,8 +36,13 @@ type CIProvider struct {
 
 func DistributedProviders(repo string, plans ...distributedci.Plan) []distributedci.Provider {
 	out := []distributedci.Provider{}
-	name := filepath.Base(filepath.Clean(repo))
-	// Callers supply the canonical profile root, never a worktree basename.
+	canonical := filepath.Clean(repo)
+	// A verified linked worktree names the same CI project as its parent: the
+	// worktree basename is never a repository name (MCP-375).
+	if parent := repopath.Worktree(canonical); parent != "" {
+		canonical = parent
+	}
+	name := filepath.Base(canonical)
 	if !validSegment(name) {
 		return out
 	}
