@@ -1,0 +1,3 @@
+# MCPshka 0.27.28
+
+MCP-381: external-only проект (Lane) без живого CI больше не застревает между `project_build` и `project_release`. `project_build local=true` запускает тот же запечатанный package-stage `project_pipeline` на H96, а `project_release local_artifact=true` принимает запечатанный ARM64-артефакт этого коммита и дерева (SHA-256 сверяется по экспорту). Фолбэк срабатывает только когда CI-хранилище или его манифест действительно отсутствуют: битый или чужой CI-артефакт по-прежнему отклоняется. Пин рецепта, Face ID и rollback не изменены, host-сборка запрещена. В статусе релиза видно `artifact_source` (`verified-ci` или `h96-admitted-local`); профиль Lane получил package-workflow `out/distributed/lane-go`.
