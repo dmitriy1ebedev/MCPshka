@@ -33,6 +33,12 @@ func CriticalServices(ctx context.Context, read func(context.Context, string) (s
 			continue
 		}
 		summary[name] = v.ActiveState
+		if v.LoadState == "not-found" {
+			// Not installed on this host at all (laned on H96 since LANE ships
+			// its own units) is not the same as installed and stopped.
+			summary[name] = "absent"
+			continue
+		}
 		if name == "laned.service" && v.ActiveState == "inactive" && v.UnitFileState == "disabled" {
 			summary[name] = "disabled"
 			continue

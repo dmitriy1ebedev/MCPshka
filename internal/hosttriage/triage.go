@@ -137,11 +137,15 @@ func parseFailedUnits(out string) []string {
 // disabled or masked on purpose (laned until LANE ships; openvpn@mandatory
 // retired by MCP-106) is not down: a masked one even reported critical with a
 // journal_read hint the tool cannot serve (ChatGPT audit 03.11.2026).
-func serviceDown(active, load, fileState string) bool {
+func serviceDown(active, load, fileState, unitType string) bool {
 	switch {
 	case active == "active", load == "not-found", load == "masked", fileState == "masked", fileState == "masked-runtime":
 		return false
 	case active == "inactive" && fileState == "disabled":
+		return false
+	case active == "inactive" && unitType == "oneshot":
+		// A timer-driven oneshot task rests inactive between runs: lane-engines-update
+		// (result=success, static) was reported critical every morning.
 		return false
 	}
 	return true
@@ -236,7 +240,7 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 		for _, s := range list.Services {
 			// A unit disabled on purpose (laned until LANE ships) is not down;
 			// it showed critical once 0.1.174 made it status-readable.
-			if looping[s.Service] || !serviceDown(s.ActiveState, s.LoadState, s.UnitFileState) {
+			if looping[s.Service] || !serviceDown(s.ActiveState, s.LoadState, s.UnitFileState, s.Type) {
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "service", Subject: s.Service, Evidence: fmt.Sprintf("%s/%s result=%s", s.ActiveState, s.SubState, s.Result)}

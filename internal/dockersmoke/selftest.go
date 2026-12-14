@@ -26,7 +26,9 @@ func SelfTest(ctx context.Context) selftest.Result {
 	// The heavy queue belongs to the controller: the worker unit gets it as a
 	// ReadWritePath and the controller reports queue positions, so the
 	// broker's own view of it is not a precondition.
-	dctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	// A cold docker CLI took 3.2 s on H96 while dockerd itself was healthy
+	// (BUG-20261214-01): 2.5 s reported every first self-test as blocked.
+	dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	out, err := dockerCommand(dctx, []string{"PATH=/usr/bin:/bin", "LANG=C"}, nil, "version", "--format", "{{.Server.Version}}")
 	if err == nil && strings.TrimSpace(out) == "" {
@@ -36,4 +38,3 @@ func SelfTest(ctx context.Context) selftest.Result {
 	required := map[string]bool{"state_dir_writable": true, "worker_helper": true, "systemd_run": true, "dockerd": true}
 	return selftest.Result{Capability: "docker_smoke", State: selftest.State(checks, required), UID: os.Geteuid(), Checks: checks, CapturedAt: time.Now().UTC()}
 }
-
