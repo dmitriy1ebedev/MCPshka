@@ -30,12 +30,15 @@ const (
 )
 
 type Status struct {
-	InvocationID   string `json:"invocation_id,omitempty"`
-	Service        string `json:"service"`
-	LoadState      string `json:"load_state,omitempty"`
-	ActiveState    string `json:"active_state,omitempty"`
-	SubState       string `json:"sub_state,omitempty"`
-	UnitFileState  string `json:"unit_file_state,omitempty"`
+	InvocationID  string `json:"invocation_id,omitempty"`
+	Service       string `json:"service"`
+	LoadState     string `json:"load_state,omitempty"`
+	ActiveState   string `json:"active_state,omitempty"`
+	SubState      string `json:"sub_state,omitempty"`
+	UnitFileState string `json:"unit_file_state,omitempty"`
+	// Type separates timer-driven oneshot tasks, which rest inactive after a
+	// successful run, from daemons that are supposed to stay up.
+	Type           string `json:"type,omitempty"`
 	MainPID        int    `json:"main_pid,omitempty"`
 	NRestarts      int    `json:"n_restarts,omitempty"`
 	ExecMainStatus int    `json:"exec_main_status,omitempty"`
@@ -375,7 +378,7 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 	out, err := s.run(child,
 		"show",
 		"--no-pager",
-		"--property=Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,ExecMainStatus,ExecMainCode,Result,StatusText,InvocationID",
+		"--property=Id,LoadState,ActiveState,SubState,UnitFileState,Type,MainPID,NRestarts,ExecMainStatus,ExecMainCode,Result,StatusText,InvocationID",
 		name,
 	)
 	if err != nil {
@@ -400,6 +403,8 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 			status.SubState = value
 		case "UnitFileState":
 			status.UnitFileState = value
+		case "Type":
+			status.Type = value
 		case "InvocationID":
 			status.InvocationID = value
 		case "MainPID":
