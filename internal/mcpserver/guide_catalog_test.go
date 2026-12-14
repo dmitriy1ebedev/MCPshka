@@ -16,7 +16,7 @@ import (
 // anything else snake_case there must be a live tool or one of its inputs.
 var guideFields = map[string]bool{"also_open": true, "exit_code": true, "host_pressure": true, "last_seen": true,
 	"next_action": true, "observed_completed": true, "phase_rules": true, "installed_version": true,
-	"roadmap_style": true, "next_safe_action": true, "retry_seconds": true, "rollback_from": true}
+	"roadmap_style": true, "next_safe_action": true, "retry_seconds": true, "rollback_from": true, "artifact_source": true}
 
 var guideToken = regexp.MustCompile("`([a-z][a-z0-9]*_[a-z0-9_]*)[ `]")
 

@@ -101,6 +101,30 @@ func pipelineFixture(t *testing.T) (Dependencies, *pipelineTestRuntime, string) 
 	}}, runtime, root
 }
 
+func TestExternalOnlyLocalFallbackRunsSealedPackage(t *testing.T) {
+	d, r, root := pipelineFixture(t)
+	resolved, err := d.Profiles.Resolve(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := resolved.Profile
+	profile.CI = &projectprofile.CI{Provider: "distributed", ExternalOnly: true}
+	if _, err = d.Profiles.Register(root, profile); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err = Advance(ctx, d, Input{Path: root, Stages: []string{"package"}}); err == nil || !strings.Contains(err.Error(), "external-only") || !strings.Contains(err.Error(), "local=true") {
+		t.Fatalf("external-only gate: %v", err)
+	}
+	if r.starts != 0 {
+		t.Fatal("external-only profile started a local stage")
+	}
+	out, err := Advance(ctx, d, Input{Path: root, Stages: []string{"package"}, Local: true, IdempotencyKey: "mcp-381"})
+	if err != nil || out.State != "RUNNING" || r.starts != 1 || out.Job == nil {
+		t.Fatalf("owner fallback: %+v %v starts=%d", out, err, r.starts)
+	}
+}
+
 func TestPipelineProgressReuseAndInvalidation(t *testing.T) {
 	d, r, root := pipelineFixture(t)
 	ctx := context.Background()

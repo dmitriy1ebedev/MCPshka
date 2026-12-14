@@ -15,7 +15,9 @@ import (
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/localartifact"
 	"mcpshka/internal/offbox"
+	"mcpshka/internal/pipeline"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
@@ -169,7 +171,7 @@ func Register(add func(tooldef.Def), d Deps) {
 		}{in.Path, in.Workflow, in.TimeoutSeconds, in.OutputLimitBytes, in.Managed}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_run", payload, func() (ProjectRunResult, error) {
 			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && (in.Workflow == "test" || in.Workflow == "build" || in.Workflow == "package" || in.Workflow == "check" || in.Workflow == "lint") {
-				return ProjectRunResult{}, fmt.Errorf("external-only CI profile: forge_ci provider=distributed mode=wait path=%s commit=<HEAD>; H96 only installs verified artifacts", in.Path)
+				return ProjectRunResult{}, fmt.Errorf("external-only CI profile: forge_ci provider=distributed mode=wait path=%s commit=<HEAD>; H96 only installs verified artifacts; next_safe_action: project_pipeline path=%s stages=[package] local=true runs the same sealed package on H96 when no live CI provider exists (owner-requested fallback), then project_release local_artifact=true", in.Path, in.Path)
 			}
 			if in.Managed {
 				return StartManagedWorkflow(manager, leases, deploys, profiles, in)
@@ -341,15 +343,19 @@ func Register(add func(tooldef.Def), d Deps) {
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
 			LeaseTokenSHA256 string
-		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken)}
+			Local            bool
+		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken), in.Local}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
 			principal, err := authn.ProjectPrincipal(ctx)
 			if err != nil {
 				return ProjectBuildResult{}, failure.BeforeDispatch(err)
 			}
 			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
+				if in.Local {
+					return localSealedBuild(ctx, d, in, principal)
+				}
 				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, principal)
-				return ProjectBuildResult{Plan: project.BuildPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires remote build and SHA-256 artifacts"}, Job: job}, err
+				return ProjectBuildResult{Plan: project.BuildPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires remote build and SHA-256 artifacts; next_safe_action: project_build local=true when no live CI provider exists, then project_release local_artifact=true"}, Job: job}, err
 			}
 			plan, err := projects.PlanBuild(in.Path)
 			// The profile's build workflow wins over marker guesses: DIAG's
@@ -473,6 +479,43 @@ type Deps struct {
 	Digest                 func(string) string
 	RecordProductionSource func(context.Context, *mcp.CallToolRequest, ProjectVerifyInput, *verify.Result)
 	RecordGate             func(string, string, bool, evidence.Inputs, string, string)
+	// Pipeline runs one sealed pipeline stage; project_build local=true uses it
+	// for the owner-requested H96 fallback (MCP-381).
+	Pipeline func(context.Context, pipeline.Input) (pipeline.Result, error)
+}
+
+// localSealedBuild runs the profile's sealed package stage on H96 for an
+// external-only project when the owner requests the fallback (MCP-381), then
+// admits exactly that commit's package export for project_release
+// local_artifact=true. It installs nothing itself and keeps every gate.
+func localSealedBuild(ctx context.Context, d Deps, in ProjectBuildInput, principal string) (ProjectBuildResult, error) {
+	if d.Pipeline == nil {
+		return ProjectBuildResult{}, errors.New("sealed local pipeline unavailable")
+	}
+	res, err := d.Pipeline(ctx, pipeline.Input{Path: in.Path, Stages: []string{"package"}, IdempotencyKey: in.IdempotencyKey, LeaseToken: in.LeaseToken, Local: true})
+	out := ProjectBuildResult{Plan: project.BuildPlan{Root: in.Path, Kind: "local-sealed", Command: "project_pipeline", Args: []string{"package"}, Reason: "owner-requested H96 fallback: sealed package export, admitted for this commit"}}
+	if res.Job != nil {
+		out.Job = *res.Job
+	}
+	if err != nil || res.Job != nil && res.State != "PASS" {
+		return out, err
+	}
+	for _, ev := range res.Evidence {
+		if ev.Stage != "package" || ev.State != "PASS" || len(ev.Artifacts) == 0 {
+			continue
+		}
+		requestedBy := principal
+		if requestedBy == "" {
+			requestedBy = "local-stdio"
+		}
+		if err := localartifact.Record(ev.Project, ev.HEAD, ev.Tree, ev.JobID, requestedBy, ev.Artifacts); err != nil {
+			return out, err
+		}
+		out.Plan.Root = ev.Project
+		out.Plan.Reason = fmt.Sprintf("admitted sealed H96 artifact for %s at commit %s; next_safe_action: project_release path=%s commit=%s version=<version> local_artifact=true", ev.Project, ev.HEAD, ev.Project, ev.HEAD)
+		return out, nil
+	}
+	return out, errors.New("sealed package stage produced no admitted artifact")
 }
 
 func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key, token, principal string) (jobs.Snapshot, string, error) {

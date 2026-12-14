@@ -39,6 +39,10 @@ type Input struct {
 	Stages         []string `json:"stages,omitempty" jsonschema:"Ordered prepare/build/test/lint/package/verify subset, or [all]. Defaults to all. One stage starts per call; poll using a new retry key."`
 	IdempotencyKey string   `json:"idempotency_key"`
 	LeaseToken     string   `json:"lease_token,omitempty"`
+	// Local is the owner's explicit H96 fallback (MCP-381): it runs the same
+	// sealed stages for an external-only profile when no live CI provider
+	// exists. Normal calls keep the external-only gate.
+	Local bool `json:"local,omitempty" jsonschema:"Owner-requested H96 fallback: run the sealed stage locally for an external-only CI profile when no live provider exists. The export stays keyed by commit and is installed only by project_release local_artifact=true."`
 }
 
 type PipelineManifest struct {
@@ -90,8 +94,8 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 		return out, err
 	}
 	root := resolved.Root
-	if c := d.Profiles.CIFor(root); c != nil && c.ExternalOnly {
-		return out, fmt.Errorf("external-only CI profile: forge_ci provider=distributed mode=wait path=%s commit=<HEAD>; install SHA-256 verified CI artifacts", root)
+	if c := d.Profiles.CIFor(root); c != nil && c.ExternalOnly && !in.Local {
+		return out, fmt.Errorf("external-only CI profile: forge_ci provider=distributed mode=wait path=%s commit=<HEAD>; install SHA-256 verified CI artifacts; next_safe_action: project_pipeline path=%s stages=[package] local=true runs the same sealed package on H96 when no live CI provider exists (owner-requested fallback)", root, root)
 	}
 	status, err := d.Git.Status(root, 16384)
 	if err != nil {

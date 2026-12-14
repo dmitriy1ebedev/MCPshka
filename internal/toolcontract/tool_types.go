@@ -340,6 +340,7 @@ type ProjectBuildInput struct {
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
 	LeaseToken       string "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may build its own leased project.\""
 	IdempotencyKey   string "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original build job.\""
+	Local            bool   "json:\"local,omitempty\" jsonschema:\"Owner-requested H96 fallback: an external-only project's sealed package stage runs on H96 when no live CI provider exists, its artifact is admitted for this commit, and project_release local_artifact=true installs it. Keep the normal path (no local) for CI builds.\""
 }
 
 type ProjectBuildResult struct {

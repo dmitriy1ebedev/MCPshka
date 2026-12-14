@@ -191,6 +191,9 @@ type Result struct {
 	Error        string        `json:"error,omitempty"`
 	Next         string        `json:"next,omitempty"`
 	FinishedAt   string        `json:"finished_at,omitempty"`
+	// ArtifactSource is verified-ci or h96-admitted-local when an install step
+	// consumed a sealed artifact; empty when the recipe used none.
+	ArtifactSource string `json:"artifact_source,omitempty"`
 }
 
 type StepOutcome struct {
