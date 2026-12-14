@@ -36,6 +36,25 @@ func Workdir(in ForgeCIInput, root string) (string, error) {
 	return forgeci.Workdir(in.Workdir, root, in.Mode, in.LeaseToken, in.Commit)
 }
 
+// Job binds the validated command, budget and working directory of one CI
+// job. A project job runs in its own worktree when one is supplied, so the
+// holder guard sees that worktree's lease rather than the canonical root's.
+func Job(in ForgeCIInput) ([]string, jobs.StartOptions, string, error) {
+	args, opts, err := JobInput(in)
+	if err != nil {
+		return nil, jobs.StartOptions{}, "", err
+	}
+	root := forgeci.Root
+	if len(args) == 5 { // another project: its own directory
+		root = filepath.Clean(in.Path)
+	}
+	workdir, err := Workdir(in, root)
+	if err != nil {
+		return nil, jobs.StartOptions{}, "", err
+	}
+	return args, opts, workdir, nil
+}
+
 func Register(add func(tooldef.Def), m interface {
 	StartWithOptions(string, []string, string, jobs.StartOptions) (jobs.Snapshot, error)
 }, store *idempotency.Store, owner func(context.Context) string, digest func(string) string) {
@@ -45,14 +64,7 @@ func Register(add func(tooldef.Def), m interface {
 		Description: "provider=distributed: plan computes deterministic package shards; publish probes and dispatches missing shards using a pinned site assignment for MCPshka releases, cancels stuck runs where supported and quarantines the site for 3 h (CI_QUARANTINED); cancel drops a commit nobody waits for (its site runs and CI refs; release_apply action=cancel does it too); status returns shard/provider/state/run or job ID/seconds table. UNTRUSTED; root independently re-fetches for evidence=distributed. mode=runner dispatches open-core CI in the public repositories or opens GigaIDE (MCPSHKA_GIGAIDE_WORKSPACE_URL). Use commit=private for a private GitHub/GitVerse/MosHub pull runner. Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse, MosHub, SourceCraft or GitFlic (their CI starts on the snapshot branch), retry the same snapshot with gitverse mode=rerun (workflow_dispatch), keep the site's main in step with mode=mirror (gitverse, sourcecraft, github), then read that CI with mode=status. The sites are interchangeable: when one is down, use another. One bounded job; wait with job_wait, result is the JSON line of job_output. An independent immediate sibling Git worktree may provide its own lease_token and workdir for immutable plan/publish/status only; root writer remains required for mirror/PR/integration/deploy. Any other H96 project (DIAG, Lane…): pass path=/root/repos/<project> with provider=gitverse mode=publish, then mode=wait and job_wait until it ends (a whole CI run in one job; status = one look; infra=true: the CI site failed, not the code → mode=rerun, same commit) — its private GitVerse repo runs the full checks so H96 is not loaded. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ForgeCIInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
-		args, opts, err := JobInput(in)
-		if err != nil {
-			return nil, jobs.Snapshot{}, err
-		}
-		workdir, err := Workdir(in, forgeci.Root)
-		if len(args) == 5 { // another project: its own directory
-			workdir, err = filepath.Clean(in.Path), nil
-		}
+		args, opts, workdir, err := Job(in)
 		if err != nil {
 			return nil, jobs.Snapshot{}, err
 		}

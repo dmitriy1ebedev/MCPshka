@@ -83,13 +83,25 @@ func canonicalMirrorRoot(root string) string {
 	return repopath.Worktree(root)
 }
 
+// CanonicalRoot returns the /root/repos repository for a project root or its
+// independently verified linked worktree. Callers use it for project identity,
+// artifacts and provider routing so a worktree basename never becomes a
+// repository name.
+func CanonicalRoot(root string) (string, error) {
+	canonical := canonicalMirrorRoot(root)
+	if canonical == "" {
+		return "", errors.New("path must be a canonical /root/repos project or a verified linked worktree")
+	}
+	return canonical, nil
+}
+
 // RepoName is the GitVerse repository for a canonical project or its verified
 // linked worktree. In particular, a protected MCPshka worktree cannot publish
 // into a second, accidentally unprotected repository name (MCP-232).
 func RepoName(root string) (string, error) {
-	canonical := canonicalMirrorRoot(root)
-	if canonical == "" {
-		return "", errors.New("path must be a canonical /root/repos project or a verified linked worktree")
+	canonical, err := CanonicalRoot(root)
+	if err != nil {
+		return "", err
 	}
 	name := strings.ToLower(filepath.Base(canonical))
 	if !nameRE.MatchString(name) {
