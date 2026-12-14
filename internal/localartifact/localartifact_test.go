@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,13 @@ func TestAdmissionRefusesUnrequestedOrForeignArtifact(t *testing.T) {
 	}
 }
 
+var foreignArch = func() string {
+	if runtime.GOARCH == "amd64" {
+		return "arm64"
+	}
+	return "amd64"
+}()
+
 func TestAdmissionRefusesTamperAndForeignArch(t *testing.T) {
 	repo, m, _ := fixture(t)
 	if err := admit(m); err != nil {
@@ -134,7 +142,7 @@ func TestAdmissionRefusesTamperAndForeignArch(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(filepath.Dir(m.ManifestPath), rel), []byte("lane arm64 binary"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	am := Manifest{Schema: Schema, Root: repo, Commit: m.HEAD, Tree: m.Tree, Arch: "amd64", JobID: m.JobID, RequestedBy: "owner@example", CreatedAt: time.Now().UTC(), Artifacts: []Artifact{{Path: rel, SHA256: m.Artifacts[0].SHA256, Bytes: m.Artifacts[0].Bytes}}}
+	am := Manifest{Schema: Schema, Root: repo, Commit: m.HEAD, Tree: m.Tree, Arch: foreignArch, JobID: m.JobID, RequestedBy: "owner@example", CreatedAt: time.Now().UTC(), Artifacts: []Artifact{{Path: rel, SHA256: m.Artifacts[0].SHA256, Bytes: m.Artifacts[0].Bytes}}}
 	raw, err := json.Marshal(am)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +154,7 @@ func TestAdmissionRefusesTamperAndForeignArch(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = Resolve(repo, m.HEAD, rel); err == nil || !strings.Contains(err.Error(), "amd64") {
+	if _, _, err = Resolve(repo, m.HEAD, rel); err == nil || !strings.Contains(err.Error(), foreignArch) {
 		t.Fatal("foreign arch resolved", err)
 	}
 }
