@@ -202,6 +202,9 @@ func (p *CIProvider) Probe(ctx context.Context) error {
 	}
 	var repo map[string]any
 	if e := c.ciJSON(ctx, "GET", p.route(), nil, &repo); e != nil {
+		if he, ok := e.(*HTTPError); ok && (he.Status == 404 || he.Status == 410) {
+			return fmt.Errorf("%w: %s", distributedci.ErrProviderNotConfigured, e.Error())
+		}
 		return e
 	}
 	if c.site == GitHub {
