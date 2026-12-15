@@ -41,7 +41,11 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		if err := site.Probe(ctx); err == nil {
 			available[site.Name()] = site
 		} else {
-			r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: "CI_UNAVAILABLE", Detail: probeDetail(err)})
+			code := "CI_UNAVAILABLE"
+			if errors.Is(err, ErrProviderNotConfigured) {
+				code = "CI_NOT_CONFIGURED"
+			}
+			r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: code, Detail: probeDetail(err)})
 		}
 		observed[site.Name()] = map[int]Observation{}
 		for n := range p.Shards {
@@ -197,6 +201,9 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		r.State = "MODULE_REQUIRED"
 		r.Code = "NO_LIVE_CI_PROVIDER"
 		r.NextSafeAction = "restore a configured CI provider and retry distributed CI"
+		if !release && len(r.Unavailable) > 0 && !slices.ContainsFunc(r.Unavailable, func(a Availability) bool { return a.Code != "CI_NOT_CONFIGURED" }) {
+			r.NextSafeAction = "configure distributed CI for this project on at least one provider (repo/route/workflow) or use an owner-approved MCP-300 fallback, then retry"
+		}
 		if release {
 			if slices.ContainsFunc(r.Shards, func(o Observation) bool { return o.State == "PASS" }) {
 				r.Code = "H96_SHARDS_REQUIRED"

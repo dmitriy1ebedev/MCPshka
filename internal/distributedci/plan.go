@@ -21,6 +21,7 @@ var ErrDispatchUnknown = errors.New("CI dispatch outcome unknown; reconcile rece
 var ErrEvidence = errors.New("untrusted distributed evidence rejected")
 var ErrObserverPagination = errors.New("CI pagination exceeds budget")
 var ErrObserverTimeout = errors.New("CI observation timed out")
+var ErrProviderNotConfigured = errors.New("CI provider not configured for this project")
 
 var Sites = []string{"github", "gitverse", "moshub", "sourcecraft"}
 
