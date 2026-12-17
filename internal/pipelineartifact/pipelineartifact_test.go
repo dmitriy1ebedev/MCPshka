@@ -68,3 +68,26 @@ func TestPipelineArtifactSealAndAliases(t *testing.T) {
 		})
 	}
 }
+
+func TestArchiveReservesOnlyDeclaredFiles(t *testing.T) {
+	base := t.TempDir()
+	old := filepath.Join(base, "previous")
+	if err := os.WriteFile(old, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(old, 259<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkArchiveBudget(base, 1); err != nil {
+		t.Fatal(err)
+	}
+	if checkArchiveBudget(base, 4) == nil {
+		t.Fatal("full package would exceed archive capacity")
+	}
+	if err := os.Truncate(old, 448<<20); err != nil {
+		t.Fatal(err)
+	}
+	if checkArchiveBudget(base, 1) == nil {
+		t.Fatal("no space left for receipt")
+	}
+}

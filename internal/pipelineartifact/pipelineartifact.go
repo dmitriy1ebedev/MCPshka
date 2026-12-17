@@ -50,7 +50,7 @@ func Seal(paths []string, scratch, dest string, owner uint32) (retErr error) {
 		return err
 	}
 	defer root.Close()
-	if err = checkArchiveBudget(filepath.Dir(dest)); err != nil {
+	if err = checkArchiveBudget(filepath.Dir(dest), len(paths)); err != nil {
 		return err
 	}
 	if err = os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
@@ -175,7 +175,7 @@ func Prune(ctx context.Context, base string, fenced func(ctx context.Context, pe
 	return nil
 }
 
-func checkArchiveBudget(base string) error {
+func checkArchiveBudget(base string, files int) error {
 	var total int64
 	count := 0
 	err := filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
@@ -201,8 +201,9 @@ func checkArchiveBudget(base string) error {
 	if err != nil {
 		return err
 	}
-	// Reserve one maximum-sized package before copying; never evict active evidence for space.
-	if total+MaxTotal > 512<<20 {
+	// Reserve the largest possible declared payload plus room for receipt.json.
+	reserve := min(int64(files)*MaxArtifact, MaxTotal) + (1 << 20)
+	if total+reserve > 512<<20 {
 		return fmt.Errorf("pipeline sealed archive capacity reached")
 	}
 	return nil

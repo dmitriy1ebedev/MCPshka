@@ -14,7 +14,7 @@ import (
 )
 
 // Current is the MCPshka release identity. Never read a root VERSION file.
-const Current = "0.28.0"
+const Current = "0.28.1"
 
 const SourcePath = "internal/versionbump/version.go"
 const bootstrapControllerPath = "internal/mcpserver/server.go"
