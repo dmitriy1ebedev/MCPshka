@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font:16px system-ui;color:var(--color-text-primary,CanvasText);padding:8px}
+button{font:inherit;min-height:44px;margin:4px 8px 4px 0;padding:0 12px}
+</style>
+<p id="status" role="status">Ожидаю подготовленный запрос MCPshka.</p>
+<button id="run" type="button" disabled>Run</button>
+<button id="retry" type="button" hidden>Проверить статус</button>
+<button id="cancel" type="button">Закрыть</button>
+<script>
+const statusLine = document.getElementById("status");
+const run = document.getElementById("run");
+const retry = document.getElementById("retry");
+const cancel = document.getElementById("cancel");
+let approval, taskID, dismissed = false, launched = false, finished = false;
+let sequence = 2, pending = 0, timeout, timer, prepareTimer, budget = 0;
+const send = (request) => parent.postMessage({jsonrpc:"2.0", ...request}, "*");
+const states = new Set(["PREPARED", "AWAITING_APPROVAL", "AWAITING_FACE_ID", "AUTHORIZED",
+  "QUEUED", "RUNNING", "DONE", "FAILED", "VERIFY_FAILED", "EXPIRED", "CANCELLED", "UNKNOWN"]);
+const terminal = new Set(["DONE", "FAILED", "VERIFY_FAILED", "EXPIRED", "CANCELLED"]);
+const expired = new Set(["approval_expired", "authorization_expired"]);
+
+function noPreparation() {
+  if (dismissed || taskID) return;
+  run.disabled = true;
+  statusLine.textContent = "Карточка не получила подготовленный запрос. Если в ответе MCPshka есть ссылка Face ID, откройте её. Не запускайте операцию заново.";
+}
+
+function noConfirmedStatus() {
+  if (dismissed || finished) return;
+  run.disabled = true;
+  statusLine.textContent = "Статус не подтверждён · " + taskID + ". Проверьте эту же задачу. Не запускайте её заново.";
+  retry.hidden = false;
+}
+
+function schedule(delay) {
+  clearTimeout(timer);
+  if (dismissed || finished || !taskID) return;
+  if (budget <= 0) {
+    noConfirmedStatus();
+    return;
+  }
+  if (!document.hidden) timer = setTimeout(checkStatus, delay);
+}
+
+function checkStatus() {
+  if (dismissed || finished || !taskID || pending || budget <= 0 || document.hidden) return;
+  budget--;
+  const id = ++sequence;
+  pending = id;
+  send({id, method:"tools/call", params:{name:"get_tool_result", arguments:{call_id:taskID}}});
+  timeout = setTimeout(() => {
+    if (pending !== id || dismissed || finished) return;
+    pending = 0;
+    statusLine.textContent = "Связь прервалась. Проверяю ту же задачу.";
+    schedule(2500);
+  }, 6000);
+}
+
+function showStatus(result) {
+  if ((result?.call_id ?? result?.id) !== taskID || finished || !states.has(result.state)) return false;
+  const waiting = result.state === "PREPARED" || result.state === "AWAITING_APPROVAL" || result.state === "AWAITING_FACE_ID";
+  const state = waiting && expired.has(result.approval_state) ? "EXPIRED" : result.state;
+  if (terminal.has(state)) {
+    finished = true;
+    clearTimeout(timer);
+    budget = 0;
+    retry.hidden = true;
+    run.disabled = true;
+    const label = result.effect === "unknown" ? "Итог требует проверки на сервере"
+      : state === "DONE" && result.effect === "applied" ? "Выполнено"
+      : state === "DONE" ? "Задача завершилась; результат не подтверждён"
+      : state === "EXPIRED" ? "Срок подтверждения истёк"
+      : state === "CANCELLED" ? "Отменено"
+      : state === "VERIFY_FAILED" ? "Проверка результата не прошла" : "Задача завершилась с ошибкой";
+    const message = label + " · " + taskID;
+    statusLine.textContent = message;
+    send({id:++sequence, method:"ui/update-model-context", params:{content:[{type:"text", text:message}]}});
+    return true;
+  }
+  run.disabled = true;
+  if (state === "UNKNOWN") {
+    noConfirmedStatus();
+  } else if (state === "RUNNING") {
+    statusLine.textContent = "Сервер выполняет задачу.";
+  } else if (state === "QUEUED") {
+    statusLine.textContent = "Сервер поставил задачу в очередь.";
+  } else if (state === "AUTHORIZED" || (waiting && result.approval_state === "authorized")) {
+    statusLine.textContent = "Подтверждение получено. Ожидаю запуска на сервере.";
+  } else if (waiting) {
+    const canOpen = !!approval && result.approval_state === "awaiting_face_id" && !launched;
+    run.disabled = !canOpen;
+    statusLine.textContent = canOpen ? "Run откроет точный план операции и подтверждение Face ID."
+      : launched ? "Ожидаю Face ID и результат сервера."
+      : result.approval_state === "awaiting_face_id" ? "Нужно подтверждение Face ID. Откройте ссылку из ответа MCPshka."
+      : "Сервер подготовил задачу; подтверждение пока недоступно.";
+  }
+  if (budget > 0) {
+    schedule(2500);
+  } else if (run.disabled && !waiting) {
+    noConfirmedStatus();
+  } else if (run.disabled && !approval && !launched) {
+    retry.hidden = false;
+  } else if (launched && run.disabled) {
+    noConfirmedStatus();
+  }
+  return true;
+}
+
+window.addEventListener("message", ({source, data: message}) => {
+  if (source !== parent || message?.jsonrpc !== "2.0" || dismissed) return;
+  if (message.id === 1 && message.result) send({method:"ui/notifications/initialized",params:{}});
+  if (!finished && message.id === 2 && (message.error || message.result?.isError)) {
+    run.disabled = true;
+    statusLine.textContent = "Карточка не смогла открыть портал. Используйте ссылку подтверждения из ответа MCPshka.";
+  }
+  if (pending && message.id === pending) {
+    clearTimeout(timeout);
+    pending = 0;
+    if (message.error || message.result?.isError || !showStatus(message.result?.structuredContent)) {
+      statusLine.textContent = "Карточка не получила статус исходной задачи.";
+      schedule(2500);
+    }
+    return;
+  }
+  if (message.method !== "ui/notifications/tool-result" || taskID) return;
+  const result = message.params?.structuredContent;
+  if (message.params?.isError) {
+    clearTimeout(prepareTimer);
+    noPreparation();
+    return;
+  }
+  if (!/^[a-f0-9]{32}$/.test(result?.id) || !states.has(result.state)) return;
+  taskID = result.id;
+  clearTimeout(prepareTimer);
+  if (result.approval_state === "awaiting_face_id") {
+    try {
+      const url = new URL(result.approval_url);
+      const prefix = /^\/approval\/([a-f0-9]{8,32})$/.exec(url.pathname)?.[1];
+      if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash &&
+          prefix && taskID.startsWith(prefix)) approval = url.href;
+    } catch {}
+  }
+  budget = result.approval_state === "awaiting_face_id" && approval ? 0 : 4;
+  showStatus(result);
+});
+
+run.onclick = () => {
+  if (!approval || run.disabled || dismissed || launched || finished) return;
+  launched = true;
+  run.disabled = true;
+  send({id:2,method:"ui/open-link",params:{url:approval}});
+  budget = 12;
+  schedule(1100);
+};
+function resume() {
+  if (dismissed || finished || !taskID || document.hidden) return;
+  budget = launched ? 8 : 4;
+  retry.hidden = true;
+  schedule(0);
+}
+retry.onclick = resume;
+window.addEventListener("online", resume);
+window.addEventListener("pageshow", resume);
+document.addEventListener("visibilitychange", resume);
+cancel.onclick = () => {
+  dismissed = true;
+  clearTimeout(timer);
+  clearTimeout(timeout);
+  clearTimeout(prepareTimer);
+  run.hidden = retry.hidden = cancel.hidden = true;
+  statusLine.textContent = "Карточка закрыта. Серверная задача не отменена.";
+};
+prepareTimer = setTimeout(noPreparation, 8000);
+send({id:1,method:"ui/initialize",params:{appInfo:{name:"MCPshka approval",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"}});
+</script>
+</html>

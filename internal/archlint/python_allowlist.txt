@@ -1,0 +1,31 @@
+# S5.GO (25.11, owner): MCPshka goes Go-only. Every Python file still in the
+# tree is listed here; the list only shrinks — a ported or deleted file is
+# removed in the same commit, a new .py fails TestNoNewPython.
+internal/officedocs/office.py
+packaging/ci/test_distributed.py
+packaging/ci/test_project_distributed.py
+packaging/gitverse/snapshot_immutable.py
+packaging/gitverse/test_snapshot_immutable.py
+packaging/__init__.py
+packaging/moshub/ci_status.py
+packaging/moshub/snapshot.py
+packaging/moshub/test_ci_status.py
+packaging/moshub/test_snapshot.py
+packaging/native/cloud-results.py
+packaging/native/coordinated-upgrade.py
+packaging/native/migrate-auth-registry.py
+packaging/native/oob.py
+packaging/native/release-gate.py
+packaging/native/release-probe.py
+packaging/native/rescue.py
+packaging/native/rootledger-reap.py
+packaging/native/state-store.py
+packaging/native/test_cloud_results.py
+packaging/native/test_install_broker.py
+packaging/native/test_migrate_auth_registry.py
+packaging/native/test_passkey_portal.py
+packaging/native/test-plan.py
+packaging/native/test_release_probe.py
+packaging/native/test_rootledger_reap_helper.py
+packaging/native/test_state_store_namespaces.py
+packaging/native/test_test_plan.py
